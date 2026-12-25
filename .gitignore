@@ -1,0 +1,36 @@
+# ---- 依赖 ----
+node_modules/
+
+# ---- 密钥与凭据：绝不能进仓库 ----
+.env
+config.json
+douyin_cookies.txt
+*cookies*.txt
+
+# ---- 运行产物 ----
+logs/
+e2e/
+*.log
+inbox_stats.json
+msg_map.json
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 编辑器 ----
+.vscode/
+.idea/
+.trae/
+.trae-html-share-packages/
+
+# ---- 本地笔记（不是代码）----
+项目卡片.md
+
+# ---- Python 编译产物（抖音取流侧车是 python）----
+__pycache__/
+*.pyc
+
+# ---- 本地测试与执行记录（不是代码）----
+workflow/

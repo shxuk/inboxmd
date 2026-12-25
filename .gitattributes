@@ -1,0 +1,12 @@
+# 换行符统一（LF）——三台机器（Windows / Ubuntu / 以后可能的 NAS）共用一套规则。
+#
+# 起因：Windows 的全局配置 core.autocrlf=true 会把检出文件写成 CRLF，
+# 而 Ubuntu 默认不做转换，于是同一份代码在 Ubuntu 上会满屏显示"文件被改"，
+# 实际内容一个字没变。这里用 eol=lf 把两边钉死，消除这类假象。
+* text=auto eol=lf
+
+# Windows 专用脚本必须保留 CRLF，否则 cmd.exe 解析会出错（目前仓库里还没有这类文件，
+# 先立规则，防止以后加 .bat 时踩坑）。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

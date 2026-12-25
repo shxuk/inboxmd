@@ -1,0 +1,27 @@
+{
+  "ai_enabled": true,
+  "ocr_enabled": true,
+  "asr_enabled": true,
+  "format_enabled": true,
+  "hotreload": true,
+
+  "keep_video": true,
+  "frame_extract_enabled": false,
+  "frame_count": 4,
+  "vision_enhance": false,
+
+  "asr_mode": "cloud",
+  "asr_local_url": "http://127.0.0.1:9100",
+
+  "llm": {
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "vision_model": ""
+  },
+
+  "asr": {
+    "base_url": "https://api.openai.com/v1",
+    "model": "whisper-1",
+    "chunk_sec": 0
+  }
+}

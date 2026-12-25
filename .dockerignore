@@ -1,0 +1,15 @@
+# 构建上下文是仓库根（context: ..），这里排除不该进镜像的东西
+app/node_modules
+app/.env
+app/config.json
+app/douyin_cookies.txt
+app/bilibili_cookies.txt
+app/e2e
+app/logs
+app/__pycache__
+**/__pycache__
+*.pyc
+.git
+docs
+deploy
+asr-service
