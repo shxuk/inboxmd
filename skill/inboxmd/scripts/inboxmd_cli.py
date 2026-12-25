@@ -7,13 +7,14 @@
   - video_only     只下载视频，不转写
   - transcript_only 只转写文字，不保留视频
 - 首次初始化以安装成功时间为基线节点：历史收藏只记录基线不处理，之后新增的收藏自动同步
-- 三合一转写引擎：阿里云千问 qwen-audio-3.1-asr-flash-filetrans / 本地免费 SenseVoice / OpenAI 兼容接口
-- 可选大模型排版（非强制，默认推荐智谱免费 glm-4-flash）
+- 三合一转写引擎：本地免费 SenseVoice（默认，0 Key）/ 阿里云千问 qwen-audio-3.1-asr-flash-filetrans（可选提速）/ OpenAI 兼容接口
+- 可选大模型排版（Skill 默认由宿主 AI 就地排版；也支持智谱免费 glm-4-flash 等外部接口供纯 cron 使用）
 - 单条链接即时处理（同时支持抖音与 B 站）
 """
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -208,6 +210,88 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return kernel32.GetLastError() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _acquire_sync_lock(lock_path: Path, stale_sec: int = 3600) -> bool:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {"pid": os.getpid(), "started_at": now_iso(), "epoch": time.time()},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    for attempt in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return True
+        except FileExistsError:
+            stale = False
+            try:
+                raw = json.loads(lock_path.read_text(encoding="utf-8"))
+                pid = int(raw.get("pid") or 0)
+                epoch = float(raw.get("epoch") or 0.0)
+                if stale_sec > 0 and (epoch <= 0 or (time.time() - epoch) >= stale_sec):
+                    stale = True
+                elif not _pid_alive(pid):
+                    stale = True
+            except FileNotFoundError:
+                stale = True
+            except Exception:
+                stale = True
+            if stale and attempt == 0:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    return False
+                continue
+            return False
+    return False
+
+
+def _release_sync_lock(lock_path: Path) -> None:
+    try:
+        raw = json.loads(lock_path.read_text(encoding="utf-8"))
+        if int(raw.get("pid") or 0) != os.getpid():
+            return
+    except FileNotFoundError:
+        return
+    except Exception:
+        return
+    try:
+        lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def load_config(cfg_path: Path) -> dict:
     if not cfg_path.is_file():
         return {}
@@ -380,6 +464,7 @@ def process_single_video(
     cfg: dict,
     cfg_path: Path,
     folder_label: str = "",
+    skip_llm: bool = False,
     fetcher=None,
     transcriber=None,
     polisher=None,
@@ -422,7 +507,16 @@ def process_single_video(
                 )
             via = str(tr.get("via") or "")
             raw_transcript = str(tr.get("text") or "").strip()
-            if polisher is not None:
+            if skip_llm:
+                polished = {
+                    "used_llm": False,
+                    "title": "",
+                    "summary": "",
+                    "points": [],
+                    "flow": [],
+                    "body": llm_polish.fallback_paragraphs(raw_transcript),
+                }
+            elif polisher is not None:
                 polished = polisher(raw_transcript, cfg.get("llm"))
             else:
                 polished = llm_polish.polish_transcript(raw_transcript, cfg.get("llm"))
@@ -485,6 +579,7 @@ def process_single_video(
             "note_file": saved_note,
             "asr_via": via,
             "used_llm": bool(polished.get("used_llm")),
+            "needs_format": bool(saved_note and not polished.get("used_llm")),
         }
 
 
@@ -503,7 +598,7 @@ def _default_fetch(*, url: str, platform: str, work: Path, keep_video: bool, cfg
         dl_mode = "video" if keep_video else "audio"
         out_path = work / ("bilibili.mp4" if dl_mode == "video" else "bilibili.m4a")
         raw_file = bilibili_core.download(url, out_path, auth, mode=dl_mode, gear=gear)
-        if keep_video and cfg.get("ai_media_prep", True):
+        if keep_video and cfg.get("ai_media_prep", False):
             prep = media_prep.prepare_ai_media(raw_file, out_video=out_path, extract_audio=True, write_meta=False)
         else:
             prep = {
@@ -531,7 +626,7 @@ def _default_fetch(*, url: str, platform: str, work: Path, keep_video: bool, cfg
         raise douyin_core.DouyinError("NO_VIDEO", "该作品没有可下载视频流（可能是图文笔记）")
     out_path = work / "douyin.mp4"
     raw_file = douyin_core.download(play_urls, out_path, cookies)
-    if keep_video and cfg.get("ai_media_prep", True):
+    if keep_video and cfg.get("ai_media_prep", False):
         prep = media_prep.prepare_ai_media(raw_file, out_video=out_path, extract_audio=True, write_meta=False)
     else:
         prep = {
@@ -567,6 +662,8 @@ def run_sync(
     *,
     baseline_only: bool = False,
     folder_filter: str = "",
+    skip_llm: bool = False,
+    lock_stale_sec: int = 3600,
     list_fn=None,
     process_fn=None,
 ) -> dict:
@@ -585,200 +682,251 @@ def run_sync(
         }
 
     st_path = state_path_for(cfg_path, cfg)
-    state = load_state(st_path)
-    if not state.get("installed_at"):
-        state["installed_at"] = now_iso()
+    lock_path = st_path.parent / "sync.lock"
+    if not _acquire_sync_lock(lock_path, stale_sec=lock_stale_sec):
+        return {
+            "ok": True,
+            "has_new": False,
+            "skipped_reason": "already_running",
+            "processed": 0,
+            "skipped": 0,
+            "failed": 0,
+            "budget_reached": False,
+            "pending_format": [],
+            "folders": [],
+        }
 
-    max_per_round = max(1, int(cfg.get("max_per_round") or 5))
-    page_limit = max(1, int(cfg.get("page_limit") or 5))
-    baseline_page_limit = max(1, int(cfg.get("baseline_page_limit") or 20))
-    lister = list_fn or _list_folder_items
-    budget = max_per_round
-    folder_reports: list[dict] = []
-    total_processed = 0
-    total_skipped = 0
-    total_failed = 0
+    try:
+        state = load_state(st_path)
+        if not state.get("installed_at"):
+            state["installed_at"] = now_iso()
 
-    for fspec in folders_cfg:
-        fname = str(fspec.get("name") or "").strip()
-        if not fname:
-            continue
-        fmode = normalize_mode(fspec.get("mode"))
-        cached_id = str(state["folderIdsByName"].get(fname) or "")
-        cached_key = f"douyin:{cached_id}" if cached_id else f"douyin:name:{fname}"
-        fstate = state["folders"].get(cached_key) or {}
-        initialized = bool(fstate.get("initialized"))
+        asr_provider = str((cfg.get("asr") or {}).get("provider") or "local").strip().lower()
+        default_max = 3 if asr_provider == "local" else 5
+        max_per_round = max(1, int(cfg.get("max_per_round") or default_max))
+        page_limit = max(1, int(cfg.get("page_limit") or 5))
+        baseline_page_limit = max(1, int(cfg.get("baseline_page_limit") or 20))
+        if cfg.get("round_budget_sec") is not None:
+            budget_sec = max(0, int(cfg.get("round_budget_sec") or 0))
+        else:
+            budget_sec = 1080 if asr_provider == "local" else 0
+        started_mono = time.monotonic()
+        budget_reached = False
 
-        try:
-            res = lister(
-                fname,
-                cached_id if initialized else "",
-                cookie_path,
-                baseline_page_limit if (baseline_only or not initialized) else page_limit,
-            )
-        except douyin_core.DouyinError as exc:
-            if exc.reason == "FOLDER_NOT_FOUND" and initialized and cached_id:
-                state["folderIdsByName"].pop(fname, None)
-                try:
-                    res = lister(fname, "", cookie_path, baseline_page_limit)
-                except douyin_core.DouyinError as exc2:
-                    folder_reports.append({"folder": fname, "mode": fmode, "ok": False, "reason": exc2.reason, "detail": exc2.detail})
-                    if exc2.reason == "NEED_COOKIE":
+        lister = list_fn or _list_folder_items
+        budget = max_per_round
+        folder_reports: list[dict] = []
+        pending_format: list[dict] = []
+        total_processed = 0
+        total_skipped = 0
+        total_failed = 0
+
+        for fspec in folders_cfg:
+            fname = str(fspec.get("name") or "").strip()
+            if not fname:
+                continue
+            fmode = normalize_mode(fspec.get("mode"))
+            cached_id = str(state["folderIdsByName"].get(fname) or "")
+            cached_key = f"douyin:{cached_id}" if cached_id else f"douyin:name:{fname}"
+            fstate = state["folders"].get(cached_key) or {}
+            initialized = bool(fstate.get("initialized"))
+
+            try:
+                res = lister(
+                    fname,
+                    cached_id if initialized else "",
+                    cookie_path,
+                    baseline_page_limit if (baseline_only or not initialized) else page_limit,
+                )
+            except douyin_core.DouyinError as exc:
+                if exc.reason == "FOLDER_NOT_FOUND" and initialized and cached_id:
+                    state["folderIdsByName"].pop(fname, None)
+                    try:
+                        res = lister(fname, "", cookie_path, baseline_page_limit)
+                    except douyin_core.DouyinError as exc2:
+                        folder_reports.append({"folder": fname, "mode": fmode, "ok": False, "reason": exc2.reason, "detail": exc2.detail})
+                        if exc2.reason == "NEED_COOKIE":
+                            break
+                        continue
+                else:
+                    folder_reports.append({"folder": fname, "mode": fmode, "ok": False, "reason": exc.reason, "detail": exc.detail})
+                    if exc.reason == "NEED_COOKIE":
                         break
                     continue
-            else:
-                folder_reports.append({"folder": fname, "mode": fmode, "ok": False, "reason": exc.reason, "detail": exc.detail})
-                if exc.reason == "NEED_COOKIE":
-                    break
+
+            folder_info = res.get("folder") or {}
+            fid = str(folder_info.get("collects_id") or cached_id or "")
+            real_name = str(folder_info.get("name") or fname)
+            fkey = f"douyin:{fid}" if fid else cached_key
+            if fid:
+                state["folderIdsByName"][fname] = fid
+
+            items = res.get("items") or []
+            cur_state = state["folders"].get(fkey) or {}
+            stamp = now_iso()
+
+            # 首次或显式 baseline：只记录安装/基线时刻之前的历史收藏，不执行下载转写
+            if baseline_only or not cur_state.get("initialized"):
+                marked = 0
+                for it in items:
+                    aid = str(it.get("aweme_id") or "").strip()
+                    if not aid:
+                        continue
+                    vkey = f"douyin:{aid}"
+                    if vkey not in state["handledVideos"]:
+                        state["handledVideos"][vkey] = {
+                            "source": "baseline",
+                            "at": stamp,
+                            "title": str(it.get("desc") or "")[:120],
+                        }
+                    marked += 1
+                state["folders"][fkey] = {
+                    "initialized": True,
+                    "baseline_at": stamp,
+                    "name": real_name,
+                    "mode": fmode,
+                    "baselineCount": marked,
+                    "lastPollAt": stamp,
+                    "lastError": "",
+                }
+                _atomic_write_json(st_path, state)
+                folder_reports.append(
+                    {
+                        "folder": real_name,
+                        "mode": fmode,
+                        "mode_label": MODE_LABELS[fmode],
+                        "ok": True,
+                        "baseline": True,
+                        "baseline_count": marked,
+                        "baseline_at": stamp,
+                    }
+                )
                 continue
 
-        folder_info = res.get("folder") or {}
-        fid = str(folder_info.get("collects_id") or cached_id or "")
-        real_name = str(folder_info.get("name") or fname)
-        fkey = f"douyin:{fid}" if fid else cached_key
-        if fid:
-            state["folderIdsByName"][fname] = fid
-
-        items = res.get("items") or []
-        cur_state = state["folders"].get(fkey) or {}
-        stamp = now_iso()
-
-        # 首次或显式 baseline：只记录安装/基线时刻之前的历史收藏，不执行下载转写
-        if baseline_only or not cur_state.get("initialized"):
-            marked = 0
+            # 增量同步
+            pending = []
             for it in items:
                 aid = str(it.get("aweme_id") or "").strip()
                 if not aid:
                     continue
                 vkey = f"douyin:{aid}"
-                if vkey not in state["handledVideos"]:
+                if vkey in state["handledVideos"]:
+                    continue
+                if int((state["retries"].get(vkey) or {}).get("count") or 0) >= MAX_RETRY:
+                    continue
+                pending.append(it)
+
+            batch = list(reversed(pending))[: max(0, budget)]
+            processed_items: list[dict] = []
+            skipped = 0
+            failed = 0
+            cookie_broken = False
+
+            for it in batch:
+                if (total_processed + len(processed_items)) > 0 and budget_sec > 0 and (time.monotonic() - started_mono) >= budget_sec:
+                    budget_reached = True
+                    break
+
+                aid = str(it.get("aweme_id") or "").strip()
+                vkey = f"douyin:{aid}"
+                if not it.get("is_video", True):
                     state["handledVideos"][vkey] = {
-                        "source": "baseline",
-                        "at": stamp,
-                        "title": str(it.get("desc") or "")[:120],
+                        "source": "skipped",
+                        "at": now_iso(),
+                        "title": str(it.get("desc") or "图文笔记")[:120],
                     }
-                marked += 1
-            state["folders"][fkey] = {
-                "initialized": True,
-                "baseline_at": stamp,
-                "name": real_name,
-                "mode": fmode,
-                "baselineCount": marked,
-                "lastPollAt": stamp,
-                "lastError": "",
-            }
+                    skipped += 1
+                    continue
+
+                url = str(it.get("url") or f"https://www.douyin.com/video/{aid}")
+                try:
+                    if process_fn is not None:
+                        r = process_fn(url=url, mode=fmode, folder_label=real_name)
+                    else:
+                        r = process_single_video(
+                            url=url,
+                            mode=fmode,
+                            cfg=cfg,
+                            cfg_path=cfg_path,
+                            folder_label=real_name,
+                            skip_llm=skip_llm,
+                        )
+                except douyin_core.DouyinError as exc:
+                    if exc.reason == "NO_VIDEO":
+                        state["handledVideos"][vkey] = {"source": "skipped", "at": now_iso(), "title": str(it.get("desc") or "")[:120]}
+                        skipped += 1
+                        continue
+                    if exc.reason == "NEED_COOKIE":
+                        failed += 1
+                        cookie_broken = True
+                        break
+                    prev = int((state["retries"].get(vkey) or {}).get("count") or 0)
+                    state["retries"][vkey] = {"count": prev + 1, "reason": exc.reason, "detail": exc.detail, "lastAt": now_iso()}
+                    failed += 1
+                    continue
+                except Exception as exc:
+                    prev = int((state["retries"].get(vkey) or {}).get("count") or 0)
+                    state["retries"][vkey] = {"count": prev + 1, "reason": "ERROR", "detail": str(exc)[:300], "lastAt": now_iso()}
+                    failed += 1
+                    continue
+
+                state["handledVideos"][vkey] = {
+                    "source": "favorites",
+                    "mode": fmode,
+                    "at": now_iso(),
+                    "file": r.get("note_file") or r.get("video_file") or "",
+                    "title": str(r.get("title") or it.get("desc") or "")[:120],
+                }
+                state["retries"].pop(vkey, None)
+                processed_items.append(r)
+                if r.get("note_file") and not r.get("used_llm"):
+                    pending_format.append(
+                        {
+                            "note_file": r["note_file"],
+                            "title": r.get("title") or "",
+                            "author": r.get("author") or "",
+                            "mode": r.get("mode") or "",
+                            "folder": real_name,
+                        }
+                    )
+                budget = max(0, budget - 1)
+                _atomic_write_json(st_path, state)
+
+            cur_state.update({"name": real_name, "mode": fmode, "lastPollAt": now_iso(), "lastError": "NEED_COOKIE" if cookie_broken else ""})
+            state["folders"][fkey] = cur_state
             _atomic_write_json(st_path, state)
+
+            total_processed += len(processed_items)
+            total_skipped += skipped
+            total_failed += failed
             folder_reports.append(
                 {
                     "folder": real_name,
                     "mode": fmode,
                     "mode_label": MODE_LABELS[fmode],
-                    "ok": True,
-                    "baseline": True,
-                    "baseline_count": marked,
-                    "baseline_at": stamp,
+                    "ok": not cookie_broken,
+                    "processed": len(processed_items),
+                    "skipped": skipped,
+                    "failed": failed,
+                    "items": processed_items,
                 }
             )
-            continue
+            if cookie_broken or budget <= 0 or budget_reached:
+                break
 
-        # 增量同步
-        pending = []
-        for it in items:
-            aid = str(it.get("aweme_id") or "").strip()
-            if not aid:
-                continue
-            vkey = f"douyin:{aid}"
-            if vkey in state["handledVideos"]:
-                continue
-            if int((state["retries"].get(vkey) or {}).get("count") or 0) >= MAX_RETRY:
-                continue
-            pending.append(it)
-
-        batch = list(reversed(pending))[: max(0, budget)]
-        processed_items: list[dict] = []
-        skipped = 0
-        failed = 0
-        cookie_broken = False
-
-        for it in batch:
-            aid = str(it.get("aweme_id") or "").strip()
-            vkey = f"douyin:{aid}"
-            if not it.get("is_video", True):
-                state["handledVideos"][vkey] = {
-                    "source": "skipped",
-                    "at": now_iso(),
-                    "title": str(it.get("desc") or "图文笔记")[:120],
-                }
-                skipped += 1
-                continue
-
-            url = str(it.get("url") or f"https://www.douyin.com/video/{aid}")
-            try:
-                if process_fn is not None:
-                    r = process_fn(url=url, mode=fmode, folder_label=real_name)
-                else:
-                    r = process_single_video(url=url, mode=fmode, cfg=cfg, cfg_path=cfg_path, folder_label=real_name)
-            except douyin_core.DouyinError as exc:
-                if exc.reason == "NO_VIDEO":
-                    state["handledVideos"][vkey] = {"source": "skipped", "at": now_iso(), "title": str(it.get("desc") or "")[:120]}
-                    skipped += 1
-                    continue
-                if exc.reason == "NEED_COOKIE":
-                    failed += 1
-                    cookie_broken = True
-                    break
-                prev = int((state["retries"].get(vkey) or {}).get("count") or 0)
-                state["retries"][vkey] = {"count": prev + 1, "reason": exc.reason, "detail": exc.detail, "lastAt": now_iso()}
-                failed += 1
-                continue
-            except Exception as exc:
-                prev = int((state["retries"].get(vkey) or {}).get("count") or 0)
-                state["retries"][vkey] = {"count": prev + 1, "reason": "ERROR", "detail": str(exc)[:300], "lastAt": now_iso()}
-                failed += 1
-                continue
-
-            state["handledVideos"][vkey] = {
-                "source": "favorites",
-                "mode": fmode,
-                "at": now_iso(),
-                "file": r.get("note_file") or r.get("video_file") or "",
-                "title": str(r.get("title") or it.get("desc") or "")[:120],
-            }
-            state["retries"].pop(vkey, None)
-            processed_items.append(r)
-            budget = max(0, budget - 1)
-            _atomic_write_json(st_path, state)
-
-        cur_state.update({"name": real_name, "mode": fmode, "lastPollAt": now_iso(), "lastError": "NEED_COOKIE" if cookie_broken else ""})
-        state["folders"][fkey] = cur_state
-        _atomic_write_json(st_path, state)
-
-        total_processed += len(processed_items)
-        total_skipped += skipped
-        total_failed += failed
-        folder_reports.append(
-            {
-                "folder": real_name,
-                "mode": fmode,
-                "mode_label": MODE_LABELS[fmode],
-                "ok": not cookie_broken,
-                "processed": len(processed_items),
-                "skipped": skipped,
-                "failed": failed,
-                "items": processed_items,
-            }
-        )
-        if cookie_broken or budget <= 0:
-            break
-
-    return {
-        "ok": all(r.get("ok") for r in folder_reports) if folder_reports else True,
-        "installed_at": state.get("installed_at"),
-        "processed": total_processed,
-        "skipped": total_skipped,
-        "failed": total_failed,
-        "folders": folder_reports,
-    }
+        return {
+            "ok": all(r.get("ok") for r in folder_reports) if folder_reports else True,
+            "has_new": total_processed > 0,
+            "installed_at": state.get("installed_at"),
+            "processed": total_processed,
+            "skipped": total_skipped,
+            "failed": total_failed,
+            "budget_reached": budget_reached,
+            "pending_format": pending_format,
+            "folders": folder_reports,
+        }
+    finally:
+        _release_sync_lock(lock_path)
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -935,8 +1083,10 @@ def _cmd_init(args: argparse.Namespace) -> int:
     asr_cfg = dict(cfg.get("asr") or {})
     if args.asr_provider:
         asr_cfg["provider"] = args.asr_provider
+    elif args.asr_api_key and str(asr_cfg.get("provider") or "").lower() != "openai":
+        asr_cfg["provider"] = "dashscope"
     else:
-        asr_cfg.setdefault("provider", "dashscope")
+        asr_cfg.setdefault("provider", "local")
     if asr_cfg["provider"] == "dashscope":
         asr_cfg["model"] = asr_engine.normalize_dashscope_model(args.asr_model or asr_cfg.get("model"))
         if args.asr_base_url:
@@ -976,29 +1126,39 @@ def _cmd_init(args: argparse.Namespace) -> int:
     cfg["llm"] = llm_cfg
 
     cfg.setdefault("video_gear", "ai")
-    cfg.setdefault("ai_media_prep", True)
-    cfg.setdefault("max_per_round", 5)
+    if args.ai_media_prep is not None:
+        cfg["ai_media_prep"] = bool(args.ai_media_prep)
+    else:
+        cfg.setdefault("ai_media_prep", False)
+    cfg.setdefault("max_per_round", 3 if asr_cfg["provider"] == "local" else 5)
+    if asr_cfg["provider"] == "local":
+        cfg.setdefault("round_budget_sec", 1080)
     cfg.setdefault("installed_at", now_iso())
 
     _atomic_write_json(cfg_path, cfg)
     Path(cfg["output_dir"]).mkdir(parents=True, exist_ok=True)
-    print(
-        json.dumps(
-            {
-                "ok": True,
-                "config_path": str(cfg_path),
-                "output_dir": cfg["output_dir"],
-                "poll_minutes": cfg["poll_minutes"],
-                "folders": cfg["folders"],
-                "asr_provider": cfg["asr"]["provider"],
-                "asr_model": cfg["asr"].get("model", ""),
-                "llm_enabled": bool(cfg["llm"].get("enabled") and cfg["llm"].get("api_key")),
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
-    return 0
+    out_payload: dict = {
+        "ok": True,
+        "config_path": str(cfg_path),
+        "output_dir": cfg["output_dir"],
+        "poll_minutes": cfg["poll_minutes"],
+        "folders": cfg["folders"],
+        "ai_media_prep": bool(cfg.get("ai_media_prep", False)),
+        "max_per_round": cfg["max_per_round"],
+        "round_budget_sec": cfg.get("round_budget_sec", 0),
+        "asr_provider": cfg["asr"]["provider"],
+        "asr_model": cfg["asr"].get("model", ""),
+        "llm_enabled": bool(cfg["llm"].get("enabled") and cfg["llm"].get("api_key")),
+    }
+    rc = 0
+    if args.baseline:
+        base_res = run_sync(cfg, cfg_path, baseline_only=True)
+        out_payload["baseline"] = base_res
+        if not base_res.get("ok"):
+            out_payload["ok"] = False
+            rc = 1
+    print(json.dumps(out_payload, ensure_ascii=False, indent=2))
+    return rc
 
 
 def _cmd_folders(args: argparse.Namespace) -> int:
@@ -1028,7 +1188,7 @@ def _cmd_baseline(args: argparse.Namespace) -> int:
 def _cmd_sync(args: argparse.Namespace) -> int:
     cfg_path = config_path_from(args.config)
     cfg = load_config(cfg_path)
-    res = run_sync(cfg, cfg_path, baseline_only=False, folder_filter=args.folder or "")
+    res = run_sync(cfg, cfg_path, baseline_only=False, folder_filter=args.folder or "", skip_llm=bool(args.no_llm))
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
 
@@ -1039,7 +1199,7 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     if args.output_dir:
         cfg["output_dir"] = str(Path(args.output_dir).expanduser().resolve())
     try:
-        res = process_single_video(url=args.url, mode=args.mode, cfg=cfg, cfg_path=cfg_path)
+        res = process_single_video(url=args.url, mode=args.mode, cfg=cfg, cfg_path=cfg_path, skip_llm=bool(args.no_llm))
         if res.get("ok") and res.get("id"):
             st_path = state_path_for(cfg_path, cfg)
             st = load_state(st_path)
@@ -1083,8 +1243,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "installed_at": cfg.get("installed_at") or st.get("installed_at") or "",
         "output_dir": cfg.get("output_dir") or "",
         "poll_minutes": cfg.get("poll_minutes", 30),
+        "ai_media_prep": bool(cfg.get("ai_media_prep", False)),
+        "max_per_round": cfg.get("max_per_round", 3 if str(asr_cfg.get("provider") or "local").lower() == "local" else 5),
+        "round_budget_sec": cfg.get("round_budget_sec", 1080 if str(asr_cfg.get("provider") or "local").lower() == "local" else 0),
         "asr": {
-            "provider": asr_cfg.get("provider", "dashscope"),
+            "provider": asr_cfg.get("provider", "local"),
             "model": asr_cfg.get("model", ""),
             "has_key": bool(asr_cfg.get("api_key")),
         },
@@ -1132,6 +1295,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--llm-base-url", default="")
     p_init.add_argument("--llm-model", default="")
     p_init.add_argument("--llm-api-key", default=None)
+    p_init.add_argument("--ai-media-prep", action=argparse.BooleanOptionalAction, default=None, help="是否重编码/抽高保真原声/切分（Skill 默认关闭）")
+    p_init.add_argument("--baseline", action="store_true", help="保存配置后立即建立安装时间基线")
     p_init.set_defaults(func=_cmd_init)
 
     p_fol = sub.add_parser("folders", help="列出当前抖音账号的全部自定义收藏夹")
@@ -1144,15 +1309,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sync = sub.add_parser("sync", help="执行一次收藏夹增量同步（供定时任务或手动触发）")
     p_sync.add_argument("--folder", default="", help="仅同步指定收藏夹")
+    p_sync.add_argument("--no-llm", action="store_true", help="跳过外部 LLM 排版，交给宿主 AI 就地排版")
     p_sync.set_defaults(func=_cmd_sync)
 
     p_ing = sub.add_parser("ingest", help="手动处理单条抖音或 B 站视频链接")
     p_ing.add_argument("--url", required=True, help="抖音或 B 站视频链接")
     p_ing.add_argument("--mode", default="both", choices=VALID_MODES, help="both / video_only / transcript_only")
     p_ing.add_argument("--output-dir", default="", help="临时覆盖保存目录")
+    p_ing.add_argument("--no-llm", action="store_true", help="跳过外部 LLM 排版，交给宿主 AI 就地排版")
     p_ing.set_defaults(func=_cmd_ingest)
 
-    p_loc = sub.add_parser("setup-local-asr", help="下载本地免费 SenseVoice int8 模型（~230MB）")
+    p_loc = sub.add_parser("setup-local-asr", help=argparse.SUPPRESS)
     p_loc.add_argument("--model-dir", default="", help="模型存放目录")
     p_loc.add_argument("--url", default="", help="自定义模型压缩包下载链接")
     p_loc.set_defaults(func=_cmd_setup_local_asr)

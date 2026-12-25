@@ -45,8 +45,8 @@ def normalize_dashscope_model(model: str | None) -> str:
 
 SENSEVOICE_MODEL_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 SENSEVOICE_URLS = (
-    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{SENSEVOICE_MODEL_NAME}.tar.bz2",
     f"https://hf-mirror.com/csukuangfj/{SENSEVOICE_MODEL_NAME}/resolve/main/{SENSEVOICE_MODEL_NAME}.tar.bz2",
+    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{SENSEVOICE_MODEL_NAME}.tar.bz2",
 )
 
 
@@ -367,7 +367,7 @@ def download_local_sensevoice(model_dir: str | Path, custom_url: str = "") -> di
     for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "InboxMD/1.0"})
-            with urllib.request.urlopen(req, timeout=600) as resp, archive.open("wb") as out:
+            with urllib.request.urlopen(req, timeout=45) as resp, archive.open("wb") as out:
                 shutil.copyfileobj(resp, out, length=1 << 20)
             with tarfile.open(archive, "r:bz2") as tf:
                 tf.extractall(dest)
@@ -429,7 +429,7 @@ def transcribe_local(
     found = find_sensevoice_files(model_dir)
     if not found:
         raise AsrError(
-            f"未检测到本地免费模型（目录：{model_dir}）。请先运行：python3 scripts/inboxmd_cli.py setup-local-asr"
+            f"未检测到本地免费模型（目录：{model_dir}）。请先运行：python3 scripts/inboxmd_cli.py bootstrap --local-asr"
         )
     try:
         import sherpa_onnx  # type: ignore
@@ -466,7 +466,7 @@ def transcribe_local(
 
 
 def transcribe(media_path: str | Path, asr_cfg: dict, *, default_model_dir: str | Path) -> dict:
-    provider = str(asr_cfg.get("provider") or "dashscope").strip().lower()
+    provider = str(asr_cfg.get("provider") or "local").strip().lower()
     if provider == "dashscope":
         api_key = str(asr_cfg.get("api_key") or os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("ASR_API_KEY") or "").strip()
         model = normalize_dashscope_model(asr_cfg.get("model"))

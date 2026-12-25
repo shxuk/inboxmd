@@ -221,6 +221,251 @@ class SkillCliTests(unittest.TestCase):
             self.assertEqual(info["audio_channels"], 2)
             self.assertEqual(info["audio_bitrate"], 128000)
 
+    def test_zero_key_local_defaults_and_init_baseline(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            cookie_file = root / "douyin_cookies.txt"
+            cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+            # 1. 0 Key 初始化默认走 local + 关闭 ai_media_prep + local 预算
+            rc = inboxmd_cli.main(
+                [
+                    "--config",
+                    str(cfg_path),
+                    "init",
+                    "--output-dir",
+                    str(root / "inbox"),
+                    "--douyin-cookies",
+                    str(cookie_file),
+                    "--folder",
+                    "学习:both",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg["asr"]["provider"], "local")
+            self.assertIs(cfg["ai_media_prep"], False)
+            self.assertIs(cfg["llm"]["enabled"], False)
+            self.assertEqual(cfg["max_per_round"], 3)
+            self.assertEqual(cfg["round_budget_sec"], 1080)
+
+            # 2. init --baseline 一步完成配置与打基线
+            with mock.patch.object(
+                inboxmd_cli,
+                "run_sync",
+                return_value={"ok": True, "has_new": False, "processed": 0, "folders": [{"folder": "学习", "baseline": True}]},
+            ) as m_sync:
+                rc2 = inboxmd_cli.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "init",
+                        "--folder",
+                        "学习:both",
+                        "--baseline",
+                    ]
+                )
+            self.assertEqual(rc2, 0)
+            m_sync.assert_called_once()
+            self.assertTrue(m_sync.call_args.kwargs.get("baseline_only"))
+
+            # 3. 仅传入百炼 Key 时自动切换到 dashscope + 固化模型名
+            rc3 = inboxmd_cli.main(
+                [
+                    "--config",
+                    str(cfg_path),
+                    "init",
+                    "--asr-api-key",
+                    "sk-upgrade-test",
+                ]
+            )
+            self.assertEqual(rc3, 0)
+            cfg3 = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg3["asr"]["provider"], "dashscope")
+            self.assertEqual(cfg3["asr"]["model"], "qwen-audio-3.1-asr-flash-filetrans")
+
+    def test_sync_lock_prevents_overlap_and_recovers_stale_lock(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            cookie_file = root / "douyin_cookies.txt"
+            cookie_file.write_text("dummy", encoding="utf-8")
+            lock_path = root / "sync.lock"
+            cfg = {
+                "output_dir": str(root / "inbox"),
+                "douyin_cookies": str(cookie_file),
+                "folders": [{"name": "学习", "mode": "both"}],
+                "asr": {"provider": "local"},
+                "llm": {"enabled": False},
+            }
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+            list_calls = 0
+
+            def fake_list(folder_name, folder_id, ck, page_limit):
+                nonlocal list_calls
+                list_calls += 1
+                return {"folder": {"collects_id": "f1", "name": folder_name}, "items": []}
+
+            # 1. 活跃锁（当前 PID）：直接跳过，不调用 list_fn
+            lock_path.write_text(
+                json.dumps({"pid": os.getpid(), "started_at": inboxmd_cli.now_iso(), "epoch": inboxmd_cli.time.time()}),
+                encoding="utf-8",
+            )
+            res_busy = inboxmd_cli.run_sync(cfg, cfg_path, list_fn=fake_list)
+            self.assertTrue(res_busy["ok"])
+            self.assertFalse(res_busy["has_new"])
+            self.assertEqual(res_busy["skipped_reason"], "already_running")
+            self.assertEqual(list_calls, 0)
+            self.assertTrue(lock_path.is_file())
+
+            # 2. 陈旧锁（过期时间戳）：自动清理并正常执行，结束后释放锁
+            lock_path.write_text(
+                json.dumps({"pid": os.getpid(), "started_at": "2020-01-01T00:00:00+08:00", "epoch": 1}),
+                encoding="utf-8",
+            )
+            res_stale_time = inboxmd_cli.run_sync(cfg, cfg_path, list_fn=fake_list)
+            self.assertTrue(res_stale_time["ok"])
+            self.assertEqual(list_calls, 1)
+            self.assertFalse(lock_path.exists())
+
+            # 3. 僵尸 PID 锁：自动清理并正常执行，结束后释放锁
+            lock_path.write_text(
+                json.dumps({"pid": 99999999, "started_at": inboxmd_cli.now_iso(), "epoch": inboxmd_cli.time.time()}),
+                encoding="utf-8",
+            )
+            res_dead_pid = inboxmd_cli.run_sync(cfg, cfg_path, list_fn=fake_list)
+            self.assertTrue(res_dead_pid["ok"])
+            self.assertEqual(list_calls, 2)
+            self.assertFalse(lock_path.exists())
+
+    def test_sync_pending_format_and_round_budget(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            cookie_file = root / "douyin_cookies.txt"
+            cookie_file.write_text("dummy", encoding="utf-8")
+
+            cfg = {
+                "output_dir": str(root / "inbox"),
+                "douyin_cookies": str(cookie_file),
+                "max_per_round": 5,
+                "round_budget_sec": 1,
+                "folders": [
+                    {"name": "双开", "mode": "both"},
+                    {"name": "只下视频", "mode": "video_only"},
+                ],
+                "asr": {"provider": "local"},
+                "llm": {"enabled": False},
+            }
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+            # 先建立基线
+            def base_list(folder_name, folder_id, ck, page_limit):
+                ids = {"双开": "f1", "只下视频": "f2"}
+                return {"folder": {"collects_id": ids[folder_name], "name": folder_name}, "items": []}
+
+            r_base = inboxmd_cli.run_sync(cfg, cfg_path, baseline_only=True, list_fn=base_list)
+            self.assertTrue(r_base["ok"])
+            self.assertFalse(r_base["has_new"])
+            self.assertEqual(r_base["pending_format"], [])
+
+            # 空轮询返回 has_new=False
+            r_empty = inboxmd_cli.run_sync(cfg, cfg_path, list_fn=base_list)
+            self.assertFalse(r_empty["has_new"])
+            self.assertEqual(r_empty["pending_format"], [])
+
+            # 验证 pending_format 仅包含需要排版的笔记（both），不含 video_only
+            def items_list(folder_name, folder_id, ck, page_limit):
+                ids = {"双开": "f1", "只下视频": "f2"}
+                if folder_name == "双开":
+                    return {
+                        "folder": {"collects_id": "f1", "name": "双开"},
+                        "items": [
+                            {"aweme_id": "a2", "desc": "第二条", "is_video": True},
+                            {"aweme_id": "a1", "desc": "第一条", "is_video": True},
+                        ],
+                    }
+                return {
+                    "folder": {"collects_id": "f2", "name": "只下视频"},
+                    "items": [{"aweme_id": "v1", "desc": "纯视频", "is_video": True}],
+                }
+
+            def fake_fetch(*, url, platform, work, keep_video):
+                vid = url.split("/")[-1]
+                mp4 = work / f"{vid}.mp4"
+                mp4.write_bytes(b"mp4")
+                return {
+                    "id": vid,
+                    "title": f"标题-{vid}",
+                    "author": "作者",
+                    "desc": "",
+                    "file": str(mp4),
+                    "audio_file": "",
+                    "probe": {},
+                }
+
+            def fake_tr(src, asr_cfg):
+                return {"text": "测试转写文本。", "via": "local:sensevoice"}
+
+            def fake_proc_with_skip(*, url, mode, folder_label):
+                return inboxmd_cli.process_single_video(
+                    url=url,
+                    mode=mode,
+                    cfg=cfg,
+                    cfg_path=cfg_path,
+                    folder_label=folder_label,
+                    skip_llm=True,
+                    fetcher=fake_fetch,
+                    transcriber=fake_tr,
+                )
+
+            # 第 1 条完成后模拟时间超过 round_budget_sec=1，触发提前收尾
+            ticks = {"val": 0.0}
+
+            def fake_mono():
+                ticks["val"] += 2.0
+                return ticks["val"]
+
+            with mock.patch.object(inboxmd_cli.time, "monotonic", side_effect=fake_mono):
+                r1 = inboxmd_cli.run_sync(cfg, cfg_path, list_fn=items_list, process_fn=fake_proc_with_skip)
+            self.assertTrue(r1["has_new"])
+            self.assertEqual(r1["processed"], 1)
+            self.assertTrue(r1["budget_reached"])
+            self.assertEqual(len(r1["pending_format"]), 1)
+            self.assertEqual(r1["pending_format"][0]["mode"], "both")
+            self.assertTrue(Path(r1["pending_format"][0]["note_file"]).is_file())
+
+            # 下一轮放宽预算，继续处理剩余的 a2（需排版）与 v1（video_only，不进 pending_format）
+            cfg["round_budget_sec"] = 0
+            r2 = inboxmd_cli.run_sync(cfg, cfg_path, list_fn=items_list, process_fn=fake_proc_with_skip)
+            self.assertTrue(r2["has_new"])
+            self.assertFalse(r2["budget_reached"])
+            self.assertEqual(r2["processed"], 2)
+            self.assertEqual(len(r2["pending_format"]), 1)
+            self.assertEqual(r2["pending_format"][0]["title"], "标题-a2")
+
+    def test_sensevoice_mirror_priority_and_local_default(self):
+        from unittest import mock
+
+        asr_engine = inboxmd_cli.asr_engine
+        self.assertIn("hf-mirror.com", asr_engine.SENSEVOICE_URLS[0])
+        self.assertIn("github.com", asr_engine.SENSEVOICE_URLS[1])
+
+        with mock.patch.object(asr_engine, "transcribe_local", return_value="本地结果") as m_local, \
+             mock.patch.object(asr_engine, "transcribe_dashscope") as m_ds:
+            res = asr_engine.transcribe("fake.mp4", {}, default_model_dir="models/sensevoice")
+        self.assertEqual(res, {"text": "本地结果", "via": "local:sensevoice"})
+        m_local.assert_called_once()
+        m_ds.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
