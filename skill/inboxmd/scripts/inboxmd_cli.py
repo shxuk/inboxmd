@@ -55,6 +55,7 @@ if str(_HERE) not in sys.path:
 
 def _locate_media_kit() -> Path:
     candidates = [
+        _HERE,
         _HERE / "media_kit",
         _HERE.parents[2] / "app" / "src" / "platforms" / "media_kit",
     ]
@@ -64,7 +65,7 @@ def _locate_media_kit() -> Path:
     for c in candidates:
         if (c / "douyin_core.py").is_file():
             return c
-    raise RuntimeError("找不到 media_kit 目录，请确认 Skill 文件完整")
+    raise RuntimeError("找不到 media_kit 内核文件（douyin_core.py），请确认 Skill 文件完整")
 
 
 _MEDIA_KIT_DIR = _locate_media_kit()
