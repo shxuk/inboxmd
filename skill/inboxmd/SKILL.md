@@ -1,6 +1,12 @@
 ---
 name: inboxmd
-description: 自动从抖音收藏夹或单个抖音/B站链接下载视频（可选）并将音频转写为易读 Markdown 笔记。默认 0 API Key 冷启动（免费本地 SenseVoice 转写 + 宿主 AI 就地排版），支持多收藏夹分流、安装时刻基线去重与 30 分钟定时轮询。
+version: "1.0.0"
+display_name: "InboxMD 视频收藏夹转写助手"
+display_name_en: "InboxMD Video-to-Markdown"
+description: "自动从抖音自定义收藏夹或单个抖音、B站视频链接下载视频（可选）并将音频转写为易读 Markdown 笔记。当用户提到安装或初始化 inboxmd、同步抖音收藏夹、下载抖音或B站视频、把视频转写为文字笔记、或配置定时视频入库时触发；不适用于视频剪辑、字幕烧录或无下载需求的纯文章总结。"
+description_zh: "零 API Key 启动：只需一个抖音 Cookie，即可按收藏夹策略自动同步（下载+转写 / 只下载 / 只转写），默认免费本地 SenseVoice 离线转写并由当前 AI 助手就地排版为 Markdown 笔记，也可一键升级阿里云百炼提速约 20 倍。支持 30 分钟定时轮询与单条抖音、B站链接处理。"
+description_en: "Zero-API-key video inbox for Douyin and Bilibili. Sync Douyin favorites folders on a 30-minute schedule with per-folder modes (download + transcribe, video only, or transcript only), default free local SenseVoice ASR with host-AI Markdown formatting, and optional 20x faster Aliyun DashScope cloud ASR."
+author: "shxuk"
 ---
 
 # InboxMD Skill
