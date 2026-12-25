@@ -27,6 +27,17 @@
 
 ---
 
+## 依赖工具与模型链接（含免费额度与费用说明）
+
+| 用途 | 名称 / 模型 | 链接 | 免费额度与参考成本 |
+| --- | --- | --- | --- |
+| **导出 Cookie**（收藏夹必需） | **Get cookies.txt LOCALLY**（开源，本地离线导出，不上传服务器） | GitHub：[kairi003/Get-cookies.txt-LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY)（也可在 Chrome / Edge / Firefox 扩展商店搜索同名插件） | **完全免费开源** |
+| **语音转写（推荐云端）** | 阿里云百炼 **`qwen-audio-3.1-asr-flash-filetrans`** | [阿里云百炼控制台](https://bailian.console.aliyun.com/) | **有新人 / 体验免费额度**（具体额度、地域与有效期以百炼控制台「模型广场 / 免费额度」页面实时显示为准；部分旧版如 `qwen3-asr-flash-filetrans` 的新户免费额度已于 2026-12-23 调整，建议开启「用完即停」）。<br>**参考价格**：该模型按 Token 计费（公开参考价：输入约 ¥0.80 / 百万 Token，输出约 ¥2.70 / 百万 Token），综合折算**每小时音频通常不到 ¥1**（同系列 `qwen3-asr-flash-filetrans` 按时长约 ¥0.00022/秒 ≈ **¥0.79 / 小时**；另如 `paraformer-v2` 约 ¥0.29 / 小时），以控制台实时目录价为准。 |
+| **语音转写（本地免费）** | **`sherpa-onnx` + SenseVoice int8**（约 230MB，纯 CPU 可跑） | Skill 内置 `bootstrap --local-asr` 一键下载 | **完全免费、纯离线**（速度慢于云端） |
+| **AI 排版（可选，非强制）** | 智谱 AI **`glm-4-flash`**（不配也能正常下载和转文字） | [智谱 AI 开放平台](https://open.bigmodel.cn/) ｜ [API Keys 管理](https://open.bigmodel.cn/usercenter/apikeys) | **官方免费模型**（也支持替换为 DeepSeek / 通义千问等任意 OpenAI 兼容接口） |
+
+---
+
 ## 核心能力
 
 - **抖音多收藏夹分流同步**：
@@ -38,13 +49,13 @@
 - **双平台视频处理（同源 `media_kit`）**：
   - 抖音：自动取流（默认 720p H.264 优先 + 断点续传 + 高保真原声抽离 + 超 90MB 自动分片）；
   - B站：单条链接支持视频或纯音频下载与转写（按需运行 `bootstrap --yutto` 即可）。
-- **双路转写引擎（付费快 / 免费离线自由选）**：
-  - **云端千问模型（推荐，快且准）**：原生直连阿里云百炼 **`qwen-audio-3.1-asr-flash-filetrans`**（内置 15MB 切片与异步轮询，无需额外部署垫片）；
-  - **本地免费模型（完全免费、纯离线，速度偏慢）**：`sherpa-onnx` + **SenseVoice int8**（约 230MB，纯 CPU 可跑，一键持久化安装）；
+- **双路转写引擎（云端快准 / 本地免费自由选）**：
+  - **云端千问模型**：原生直连阿里云百炼 **`qwen-audio-3.1-asr-flash-filetrans`**（内置 15MB 切片与异步轮询，无需额外部署垫片）；
+  - **本地免费模型**：`sherpa-onnx` + **SenseVoice int8**（一键持久化安装）；
   - 也兼容任意 OpenAI `/audio/transcriptions` 接口。
 - **可选大模型排版（非强制）**：
   - 不配置大模型也能完整下载视频与输出转写文字；
-  - 开启后自动生成短标题、摘要、要点、Mermaid 流程图与易读分段排版（默认示例指向 **智谱免费模型 `glm-4-flash`**，也支持任意 OpenAI 兼容接口）。
+  - 开启后自动生成短标题、摘要、要点、Mermaid 流程图与易读分段排版（默认示例指向 **智谱免费模型 [`glm-4-flash`](https://open.bigmodel.cn/)**）。
 
 ---
 

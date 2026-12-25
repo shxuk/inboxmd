@@ -2,7 +2,7 @@
 
 ## 1. 用「Get cookies.txt LOCALLY」导出 Cookie
 
-1. 在 Chrome 或 Edge 扩展商店搜索并安装 **Get cookies.txt LOCALLY**（注意认准 LOCALLY，本地离线导出，不上传服务器）。
+1. 在 Chrome / Edge / Firefox 扩展商店搜索安装 **Get cookies.txt LOCALLY**（作者 `kairi003`，开源仓库：[github.com/kairi003/Get-cookies.txt-LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY)，纯本地离线导出，不上传服务器）。
 2. 打开浏览器登录 [抖音网页版](https://www.douyin.com/)，刷新首页确认处于已登录状态。
 3. 点击浏览器右上角插件图标 → **Export**，把生成的 `www.douyin.com_cookies.txt` 直接**拖进聊天框**（或保存后把路径发给助手）。
 4. 如需下载 B 站大会员或高画质视频，可用同样方式导出 `bilibili_cookies.txt`（公开视频可跳过）。
@@ -18,6 +18,7 @@
 - **模型名**：`qwen-audio-3.1-asr-flash-filetrans`（CLI 已内置固化，注意不是 `-transcription`）
 - **接口**：阿里云百炼 DashScope 原生异步转写接口（已内置自动分片与轮询，无需部署任何垫片）
 - **获取 Key**：登录 [阿里云百炼控制台](https://bailian.console.aliyun.com/) → API-KEY 管理 → 创建 API Key。
+- **免费额度与费用**：百炼对部分模型/新开通账号提供限时免费额度（请以控制台「免费额度」页面实时显示为准，建议开启「免费额度用完即停」；注：旧版 `qwen3-asr-flash-filetrans` 的新户免费额度已于 2026-12-23 调整）。`qwen-audio-3.1-asr-flash-filetrans` 按 Token 计费（公开参考价：输入约 ¥0.80 / 百万 Token，输出约 ¥2.70 / 百万 Token），综合折算**每小时音频通常不到 ¥1**（同系列 `qwen3-asr-flash-filetrans` 约 ¥0.79 / 小时）。
 
 ### 方案 B：本地免费模型（完全免费，离线，速度偏慢）
 
@@ -36,7 +37,7 @@
 - **免费推荐：智谱 AI `glm-4-flash`**
   - Base URL：`https://open.bigmodel.cn/api/paas/v4`
   - Model：`glm-4-flash`
-  - 前往 [智谱开放平台](https://open.bigmodel.cn/) 注册即可创建免费 API Key。
+  - 官网：[智谱 AI 开放平台](https://open.bigmodel.cn/) ｜ [API Keys 管理](https://open.bigmodel.cn/usercenter/apikeys)（注册即可创建免费 API Key）。
 - 也可替换为任意 OpenAI 兼容接口（DeepSeek、通义千问、OpenAI 等）。
 
 ---

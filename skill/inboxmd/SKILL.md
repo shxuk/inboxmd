@@ -38,12 +38,12 @@ description: 自动从抖音收藏夹或单个抖音/B站链接下载视频（�
 
 1. **存到哪**：下载的视频和转写文稿保存到哪个文件夹？（发路径，或留空默认建在桌面 `InboxMD` 文件夹）
 2. **怎么转文字**（二选一）：
-   - **A. 阿里云千问（推荐，快且准）**：发我你的阿里云百炼 API Key（模型已内置固化为 `qwen-audio-3.1-asr-flash-filetrans`，无需你手填）
+   - **A. 阿里云千问（推荐，快且准）**：发我你的[阿里云百炼](https://bailian.console.aliyun.com/) API Key（模型已内置固化为 `qwen-audio-3.1-asr-flash-filetrans`，通常每小时不到 ¥1，控制台可查免费额度并建议开启「用完即停」）
    - **B. 本地免费模型（完全免费、纯离线，速度偏慢）**：回“选本地”，我自动帮你持久化安装并下载约 230MB 模型
 3. **要不要 AI 排版（可选，非强制）**：
-   - 不开也能正常下载视频和输出完整文字；开启后会自动提炼摘要、要点和更好读的分段。推荐用 **智谱免费模型 `glm-4-flash`**（发我智谱免费 Key，或直接回“暂不开”）。
+   - 不开也能正常下载视频和输出完整文字；开启后会自动提炼摘要、要点和更好读的分段。推荐用 **智谱免费模型 `glm-4-flash`**（去[智谱开放平台 API Keys](https://open.bigmodel.cn/usercenter/apikeys) 创建免费 Key 发我，或直接回“暂不开”）。
 4. **抖音 Cookie（自动拉收藏夹必需）**：
-   - 在 Chrome / Edge 商店安装插件 **「Get cookies.txt LOCALLY」**，登录抖音网页版后点 Export 导出 `.txt` 文件，**直接把文件拖进聊天框**（或发路径），我会自动帮你安全保存。
+   - 安装开源插件 **[Get cookies.txt LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY)**（Chrome / Edge / Firefox 商店均可搜索 `kairi003`），登录抖音网页版后点 Export 导出 `.txt` 文件，**直接把文件拖进聊天框**（或发路径），我会自动帮你安全保存。
 
 > 详细图文指引见 [references/setup-guide.md](references/setup-guide.md)。如果用户要选本地免费模型，收到确认后立刻执行：
 > ```bash
