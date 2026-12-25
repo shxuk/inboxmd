@@ -64,7 +64,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sm3 import sm3_to_array
+try:
+    from .sm3 import sm3_to_array
+except ImportError:
+    from sm3 import sm3_to_array
 
 ALPHABETS: Final[Mapping[str, str]] = {
     "s3": "ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe",

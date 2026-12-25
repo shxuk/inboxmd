@@ -333,7 +333,7 @@ test('uniquePath：同名不覆盖，依次退让为 _2、_3', () => {
     '没有冲突就不加序号'
   );
 
-  const t2 = new Set(['a/README', 'a/x.tar.gz', 'a/y_2.md']);
+  const t2 = new Set([path.join('a', 'README'), path.join('a', 'x.tar.gz'), path.join('a', 'y_2.md')]);
   const e2 = (p) => t2.has(p);
   assert.strictEqual(uniquePath('a', 'README', e2), path.join('a', 'README_2'), '无扩展名：序号缀在末尾');
   assert.strictEqual(uniquePath('a', 'x.tar.gz', e2), path.join('a', 'x.tar_2.gz'), '多点名：只让最后一段扩展名');

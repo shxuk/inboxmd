@@ -6,6 +6,10 @@
   "hotreload": true,
 
   "keep_video": true,
+  "video_gear": "ai",
+  "bilibili_mode": "video",
+  "ai_media_prep": true,
+  "ai_max_file_mb": 90,
   "frame_extract_enabled": false,
   "frame_count": 4,
   "vision_enhance": false,
@@ -14,14 +18,29 @@
   "asr_local_url": "http://127.0.0.1:9100",
 
   "llm": {
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "model": "glm-4-flash",
     "vision_model": ""
   },
 
   "asr": {
-    "base_url": "https://api.openai.com/v1",
-    "model": "whisper-1",
+    "provider": "dashscope",
+    "base_url": "https://dashscope.aliyuncs.com",
+    "model": "qwen-audio-3.1-asr-flash-filetrans",
     "chunk_sec": 0
+  },
+
+  "douyin_favorites": {
+    "enabled": false,
+    "poll_minutes": 30,
+    "max_per_round": 3,
+    "page_limit": 5,
+    "baseline_page_limit": 20,
+    "notify_on_success": true,
+    "notify_on_error": true,
+    "alert_cooldown_hours": 12,
+    "folders": [
+      { "name": "下载", "mode": "both" }
+    ]
   }
 }

@@ -16,9 +16,19 @@ const { parseContent } = require('./ports/content');
 const { handleMessage } = require('./router');
 const { handleVideo } = require('./handlers/video');
 const number = require('./store/number');
+const stateStore = require('./store/state');
+const { createDouyinFavoritesWatcher } = require('./watchers/douyinFavorites');
 const { HELP, receiptFor, FAIL_DEFAULT, FAIL_BUSY } = require('./ports/copy');
 
 const busy = new Set();
+const inFlightVideos = new Set();
+let manualBusyCount = 0;
+
+const favoritesWatcher = createDouyinFavoritesWatcher({
+  stateStore,
+  inFlightSet: inFlightVideos,
+  isManualBusyFn: () => manualBusyCount > 0,
+});
 
 function ackFor(recipient, label) {
   return (code) => feishu.replyText(recipient, `收到${label}【${code}】，转写后存盘，并发送md卡片。`);
@@ -29,11 +39,12 @@ function statusText() {
   const on = (v) => (v ? '开' : '关');
   return [
     `收件箱：${store.reachable() ? '可写' : '写不进去！'}`,
-    `AI 整理：${on(cfg.ai_enabled !== false)} ｜ 图片识别：${on(cfg.ocr_enabled)} ｜ 语音转写：${on(cfg.asr_enabled)}`,
-    `正文排版：${on(cfg.format_enabled !== false)}`,
+    `AI 整理：${on(cfg.ai_enabled !== false && Boolean(settings.llmKey))} ｜ 图片识别：${on(cfg.ocr_enabled)} ｜ 语音转写：${on(cfg.asr_enabled)}`,
+    `正文排版：${on(cfg.format_enabled !== false && Boolean(settings.llmKey))}`,
     `转写模式：${asr.asrMode()}（本地服务：${asr.localUrl()}）`,
     `保留原视频：${on(cfg.keep_video !== false)} ｜ 关键帧：${on(cfg.frame_extract_enabled !== false)}`,
     `今天已收：${store.todayCount()} 篇`,
+    favoritesWatcher.statusLine(),
     `运行时长：${Math.round((Date.now() - startedAt) / 60000)} 分钟`,
   ].join('\n');
 }
@@ -51,14 +62,26 @@ async function sendReceipt(recipient, result) {
 
 async function handleLink({ recipient, messageId, url, platform, onCode }) {
   let result;
+  manualBusyCount += 1;
   try {
     result = await handleVideo({ url, platform, onCode });
   } catch (e) {
     log.err('视频处理抛了异常（已兜住）', e);
     result = { ok: false, reason: 'ERROR', detail: String((e && e.message) || e) };
+  } finally {
+    manualBusyCount = Math.max(0, manualBusyCount - 1);
   }
-  if (result.ok) await sendReceipt(recipient, result);
-  else {
+  if (result.ok) {
+    if (result.videoId) {
+      const pKey = result.platformKey || (platform && platform.key) || 'douyin';
+      stateStore.markVideoHandled(`${pKey}:${result.videoId}`, {
+        source: 'manual',
+        file: result.file || '',
+        title: result.title || '',
+      });
+    }
+    await sendReceipt(recipient, result);
+  } else {
     if (['DL_NET', 'DL_TIMEOUT', 'DL_FAIL', 'ASR_FAIL'].includes(result.reason)) store.forget(messageId);
     await feishu.replyText(recipient, receiptFor(result));
   }
@@ -74,6 +97,7 @@ async function onMessage(data) {
   const messageType = msg.message_type || '';
 
   const recipient = resolveRecipient(data, msg);
+  if (recipient) stateStore.setRecipient(recipient);
 
   log.info(
     `收到消息：type=${messageType}${messageId ? ` id=…${messageId.slice(-6)}` : ''}` +
@@ -91,6 +115,11 @@ async function onMessage(data) {
     if (trimmed === '帮助' || trimmed === 'help') return void (await feishu.replyText(recipient, HELP));
 
     if (trimmed === '状态' || trimmed === 'status') return void (await feishu.replyText(recipient, statusText()));
+
+    if (trimmed === '同步收藏' || trimmed === '检查收藏') {
+      const res = await favoritesWatcher.runOnce({ trigger: 'manual', replyTo: recipient });
+      return void (await feishu.replyText(recipient, res.summary || '已触发收藏夹检查。'));
+    }
 
     const urls = extractUrls(text);
     const platform = urls.map(detectPlatform).find(Boolean);
@@ -134,6 +163,9 @@ async function onCardAction(data) {
     const ctx = (data && data.context) || {};
     const chatId = ctx.open_chat_id || data.open_chat_id || '';
     if (!chatId) return { toast: { type: 'error', content: '拿不到会话，发不出去' } };
+    if (!stateStore.getRecipient()) {
+      stateStore.setRecipient({ idType: 'chat_id', id: chatId });
+    }
     const full = path.join(settings.inboxDir, String(value.f));
     const ok = await feishu.sendMdFile({ idType: 'chat_id', id: chatId }, full);
     return ok
@@ -147,7 +179,7 @@ async function onCardAction(data) {
 
 function main() {
   configModule.assertReady();
-  log.info('InboxMD 启动');
+  log.info('inboxmd 启动');
   log.info(`收件箱：${settings.inboxDir}（${store.reachable() ? '可写' : '不可写！'}）`);
 
   log.info(`日志清理：删掉 ${log.cleanup()} 个超期文件（保留 ${log.RETAIN_DAYS} 天）`);
@@ -171,6 +203,7 @@ function main() {
   })();
 
   configModule.watch();
+  favoritesWatcher.start();
 
   http
     .createServer((_req, res) => {

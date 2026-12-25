@@ -127,4 +127,25 @@ async function downloadResource({ messageId, fileKey, kind, destPath }) {
   return { destPath, contentType };
 }
 
-module.exports = { replyText, replyCard, sendMdFile, tenantToken, downloadResource };
+async function discoverDefaultRecipient() {
+  try {
+    const token = await tenantToken();
+    const res = await fetch('https://open.feishu.cn/open-apis/im/v1/chats?page_size=20', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json();
+    if (data.code !== 0) {
+      log.warn(`发现飞书默认通知群失败：code=${data.code} msg=${data.msg || ''}`);
+      return null;
+    }
+    const items = (data.data && Array.isArray(data.data.items) && data.data.items) || [];
+    if (!items.length) return null;
+    const preferred = items.find((c) => c && c.chat_id && /知识库/.test(String(c.name || ''))) || items.find((c) => c && c.chat_id);
+    return preferred ? { idType: 'chat_id', id: String(preferred.chat_id) } : null;
+  } catch (e) {
+    log.warn(`发现飞书默认通知群异常：${String(e.message || e).slice(0, 120)}`);
+    return null;
+  }
+}
+
+module.exports = { replyText, replyCard, sendMdFile, tenantToken, downloadResource, discoverDefaultRecipient };

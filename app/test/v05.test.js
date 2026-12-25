@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
-process.env.INBOX_DIR = path.join(os.tmpdir(), `inboxmd-test-inbox-${process.pid}`);
+process.env.INBOX_DIR = path.join(os.tmpdir(), `kbinbox-test-inbox-${process.pid}`);
 
 const store = require('../src/store/disk');
 const { frameTimes } = require('../src/handlers/video/media');
@@ -48,7 +48,7 @@ test('transcribeAuto：local 整段送；auto 云失败本地兜底必须报 via
 });
 
 test('uniqueSubdir：同名退让 _2、_3（同名视频的第二篇不许顶掉第一篇的媒体）', () => {
-  const parent = path.join(os.tmpdir(), `inboxmd-test-media-${process.pid}`);
+  const parent = path.join(os.tmpdir(), `kbinbox-test-media-${process.pid}`);
   assert.strictEqual(store.uniqueSubdir(parent, '标题'), '标题');
   assert.strictEqual(store.uniqueSubdir(parent, '标题'), '标题_2');
   assert.strictEqual(store.uniqueSubdir(parent, '标题'), '标题_3');
@@ -110,4 +110,32 @@ test('enrich：提示词带上两条准则与短标题口径', async () => {
   assert.match(prompt, /不要提冲突|不要标注/, '① 只写正确值，不留修正痕迹（"悄悄写"）');
   assert.match(prompt, /数字与日期原样保留/, '② 数字/日期不许被模糊化');
   assert.match(prompt, /10-15 字的短标题/, '一级标题交给 AI 出短标题，不许照抄长标题');
+});
+
+test('buildNote：可选 audio / clips 字段仅在传入时渲染（兼容 AI 参考包）', () => {
+  const { buildNote } = require('../src/store/note');
+  const full = buildNote({
+    type: '视频',
+    title: '测试视频',
+    body: '正文',
+    media: '🎞️媒体库/a-副本.mp4',
+    audio: '🎞️媒体库/a-原声.m4a',
+    clips: '🎞️媒体库/a-副本.clips（2 段）',
+    resolution: '720x1280',
+  });
+  assert.ok(full.includes('audio: "🎞️媒体库/a-原声.m4a"'));
+  assert.ok(full.includes('clips: "🎞️媒体库/a-副本.clips（2 段）"'));
+  assert.ok(full.includes('| 原声 | 🎞️媒体库/a-原声.m4a |'));
+  assert.ok(full.includes('| AI 分片 | 🎞️媒体库/a-副本.clips（2 段） |'));
+
+  const minimal = buildNote({ type: '视频', title: '极简', body: '正文' });
+  assert.ok(!minimal.includes('audio:') && !minimal.includes('clips:'));
+});
+
+test('media_kit：同源统一取流与预处理单元测试通过', () => {
+  const { spawnSync } = require('node:child_process');
+  const script = path.join(__dirname, '..', 'src', 'platforms', 'media_kit', 'test_media_kit.py');
+  const py = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
+  const r = spawnSync(py, [script], { encoding: 'utf8', timeout: 120000 });
+  assert.strictEqual(r.status, 0, `${r.stdout || ''}\n${r.stderr || ''}`);
 });

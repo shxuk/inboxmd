@@ -1,5 +1,3 @@
-
-
 const fs = require('fs');
 const path = require('path');
 
@@ -14,7 +12,6 @@ function parseEnv(file) {
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (e) {
-
     console.error(`[config] 读不到 ${file}（${e.code}），本次忽略，改用环境变量。`);
     return {};
   }
@@ -31,8 +28,7 @@ function parseEnv(file) {
 
 const env = { ...parseEnv(ENV_FILE), ...process.env };
 
-// 本机直接 npm start 时没有 docker 的 env_file，把 .env 里剩下的键补进 process.env，
-// 让 asr.js / llm.js 里的 ASR_CHUNK_SEC、ASR_TIMEOUT_MS 之类调参真正生效。
+// 本机直接 npm start 时没有 docker 的 env_file，把 .env 里剩下的键补进 process.env
 for (const [k, v] of Object.entries(parseEnv(ENV_FILE))) {
   if (process.env[k] == null) process.env[k] = v;
 }
@@ -41,10 +37,11 @@ const settings = {
   appId: env.FEISHU_APP_ID || '',
   appSecret: env.FEISHU_APP_SECRET || '',
   llmKey: env.LLM_API_KEY || '',
-  asrKey: env.ASR_API_KEY || '',
+  asrKey: env.ASR_API_KEY || env.DASHSCOPE_API_KEY || '',
   inboxDir: env.INBOX_DIR || '/data/00_收件箱',
   douyinCookies: env.DOUYIN_COOKIES || '',
   bilibiliCookies: env.BILIBILI_COOKIES || '',
+  stateDir: env.STATE_DIR || path.join(ROOT, 'state'),
   healthPort: Number(env.HEALTH_PORT || 8080),
 };
 
@@ -53,7 +50,6 @@ let config = readConfig();
 function readConfig() {
   const file = fs.existsSync(CONFIG_FILE) ? CONFIG_FILE : CONFIG_EXAMPLE;
   try {
-
     if (fs.statSync(file).isDirectory()) {
       throw new Error(
         `这是个目录，不是文件。多半是宿主上缺 config.json，被 docker 挂载时自动建成了目录。\n` +
@@ -66,6 +62,12 @@ function readConfig() {
   }
 }
 
+const reloadListeners = [];
+
+function onReload(fn) {
+  if (typeof fn === 'function') reloadListeners.push(fn);
+}
+
 function watch() {
   if (!config.hotreload || !fs.existsSync(CONFIG_FILE)) return;
   let timer = null;
@@ -75,6 +77,13 @@ function watch() {
       try {
         config = readConfig();
         require('./shared/log').info('config.json 已热重载');
+        for (const fn of reloadListeners) {
+          try {
+            fn(config);
+          } catch (e) {
+            require('./shared/log').err('热重载监听回调失败', e);
+          }
+        }
       } catch (e) {
         require('./shared/log').err('热重载失败，继续用旧配置', e);
       }
@@ -91,14 +100,14 @@ function assertReady() {
   }
   const warn = [];
   if (!settings.llmKey) {
-    warn.push('LLM_API_KEY（AI 整理会不可用）');
+    warn.push('LLM_API_KEY（可选：未配置时将跳过大模型排版，直接输出原始转写 Markdown）');
   }
   const mode = String(config.asr_mode || 'cloud').toLowerCase();
   if (mode !== 'local' && !settings.asrKey) {
-    warn.push('ASR_API_KEY（语音/视频转写会不可用）');
+    warn.push('ASR_API_KEY / DASHSCOPE_API_KEY（云端语音/视频转写会不可用）');
   }
   if (warn.length) {
-    require('./shared/log').warn(`未配置：${warn.join('、')}`);
+    require('./shared/log').warn(`提示：${warn.join('；')}`);
   }
 }
 
@@ -108,5 +117,6 @@ module.exports = {
     return config;
   },
   watch,
+  onReload,
   assertReady,
 };

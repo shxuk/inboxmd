@@ -14,6 +14,8 @@
 {{/if}}{{#if duration}}| 时长 | {{duration}} |
 {{/if}}{{#if resolution}}| 分辨率 | {{resolution}} |
 {{/if}}{{#if media}}| {{mediaLabel}} | {{media}} |
+{{/if}}{{#if audio}}| 原声 | {{audio}} |
+{{/if}}{{#if clips}}| AI 分片 | {{clips}} |
 {{/if}}{{#if imageFile}}| 原图 | {{imageFile}} |
 {{/if}}
 {{#if flow}}

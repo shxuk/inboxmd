@@ -28,7 +28,7 @@ async function callWithRetry(chatFn, messages, retries, baseDelayMs, chatOpts = 
   throw lastErr;
 }
 
-// 部分模型有时把 JSON 裹进 ```json 围栏，甚至带 BOM；
+// 模型（glm-4.7-flash）有时把 JSON 裹进 ```json 围栏，甚至带 BOM；
 // 直接 JSON.parse 会抛 Unexpected token '`'，整篇整理就降级成空结果。
 function stripFence(raw) {
   let text = String(raw == null ? '' : raw).replace(/^\uFEFF/, '').trim();
@@ -55,6 +55,7 @@ ${String(raw).slice(0, 6000)}`;
 async function enrich(text, opts = {}) {
   const empty = { title: '', summary: '', points: [], flow: [] };
   if (configModule.config.ai_enabled === false) return empty;
+  if (!opts.chatFn && !configModule.settings.llmKey) return empty;
 
   const chatFn = opts.chatFn || chat;
   const retries = opts.retries == null ? RETRIES : Math.max(0, Number(opts.retries));
@@ -190,6 +191,7 @@ async function formatTranscript(text, opts = {}) {
   if (!raw) return '';
   if (configModule.config.format_enabled === false) return raw;
   if (configModule.config.ai_enabled === false) return fallbackParagraphs(raw);
+  if (!opts.chatFn && !configModule.settings.llmKey) return fallbackParagraphs(raw);
 
   const chatFn = opts.chatFn || chat;
   const retries = opts.retries == null ? RETRIES : Math.max(0, Number(opts.retries));

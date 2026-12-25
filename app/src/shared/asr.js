@@ -1,22 +1,20 @@
-
-
 const fs = require('fs');
 const path = require('path');
 
 const { run } = require('./run');
-const { transcribe } = require('./llm');
+const { transcribe, asrProvider } = require('./llm');
+const { transcribeDashScope } = require('./dashscope_asr');
 const tmp = require('./tmp');
 const log = require('./log');
 
 const FFMPEG = process.env.FFMPEG_BIN || 'ffmpeg';
-const ASR_HARD_LIMIT_SEC = 30; 
+const ASR_HARD_LIMIT_SEC = 30;
 const rawChunkSec = Number(process.env.ASR_CHUNK_SEC || 25);
 
-// 旧版云模型的兜底值（单文件 30 秒硬限）。真正用多少秒由 config.json 的 asr.chunk_sec 决定：
-// 0 表示整文件直发，交给带文件转写能力的模型自己切片。
+// OpenAI 兼容短音频接口的兜底片长。真正切片秒数由 config.json 的 asr.chunk_sec 决定：
+// 0 表示整文件直发（适合 DashScope filetrans 或带内部切片的网关）。
 const CHUNK_SEC = Math.min(ASR_HARD_LIMIT_SEC, rawChunkSec > 0 ? rawChunkSec : 25);
 
-// 每次调用都读配置，config.json 热重载后立即生效。返回 0 表示不切片。
 function chunkSec() {
   const cfg = (require('../config').config || {}).asr || {};
   const raw = cfg.chunk_sec == null || cfg.chunk_sec === '' ? CHUNK_SEC : Number(cfg.chunk_sec);
@@ -26,7 +24,7 @@ const CONCURRENCY = Math.max(1, Number(process.env.ASR_CONCURRENCY || 2));
 const RETRIES = Math.max(0, Number(process.env.ASR_RETRIES || 5));
 const RETRY_DELAY_MS = Math.max(0, Number(process.env.ASR_RETRY_DELAY_MS || 2000));
 const RETRY_DELAY_CAP_MS = 60000;
-const MIN_CHUNK_SEC = 5; 
+const MIN_CHUNK_SEC = 5;
 const FFMPEG_TIMEOUT = 180000;
 
 const NOISE_LADDER = ['-35dB', '-30dB', '-25dB', '-20dB'];
@@ -128,7 +126,7 @@ function planChunks(duration, silences, opts = {}) {
       const mid = (s.start + end) / 2;
       if (mid > cursor + minSec && mid <= limit) cut = mid;
     }
-    if (cut == null) cut = limit; 
+    if (cut == null) cut = limit;
     chunks.push({ index: chunks.length, start: round3(cursor), dur: round3(cut - cursor) });
     cursor = cut;
   }
@@ -182,6 +180,19 @@ function joinTranscripts(parts) {
 }
 
 async function transcribeLong(wavPath, opts = {}) {
+  // 若未注入测试桩且配置为阿里云 DashScope（qwen-audio-3.1-asr-flash-filetrans），直连原生异步接口，无需额外垫片
+  if (!opts.asrFn) {
+    const p = asrProvider();
+    if (p.provider === 'dashscope') {
+      return transcribeDashScope(wavPath, {
+        apiKey: p.apiKey,
+        baseUrl: p.baseUrl,
+        model: p.model,
+        onProgress: opts.onProgress,
+      });
+    }
+  }
+
   const asrFn = opts.asrFn || transcribe;
   const concurrency = Math.max(1, opts.concurrency || CONCURRENCY);
   const retries = Math.max(0, opts.retries == null ? RETRIES : opts.retries);
@@ -195,7 +206,7 @@ async function transcribeLong(wavPath, opts = {}) {
     try {
       onProgress(done, total);
     } catch {
-
+      // ignore
     }
   };
 
@@ -227,7 +238,7 @@ async function transcribeLong(wavPath, opts = {}) {
   );
 
   const dir = path.dirname(wavPath);
-  report(0, plan.length); 
+  report(0, plan.length);
   const results = new Array(plan.length).fill('');
   let failed = 0;
   let done = 0;
@@ -250,7 +261,7 @@ async function transcribeLong(wavPath, opts = {}) {
       try {
         fs.unlinkSync(part);
       } catch {
-
+        // ignore
       }
       if (text) results[i] = text;
       else {
@@ -322,7 +333,7 @@ async function transcribeLocal(audioPath) {
 
 async function transcribeAuto(wavPath, opts = {}) {
   const mode = opts.mode || asrMode();
-  const localFn = opts.localFn || transcribeLocal; 
+  const localFn = opts.localFn || transcribeLocal;
 
   if (mode === 'local') {
     if (opts.localFn ? false : !(await localHealthy())) {
@@ -356,7 +367,7 @@ function report0(opts) {
   try {
     cb(0, 1);
   } catch {
-
+    // ignore
   }
 }
 

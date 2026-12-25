@@ -9,10 +9,14 @@ douyin_cookies.txt
 
 # ---- 运行产物 ----
 logs/
+state/
 e2e/
 *.log
 inbox_stats.json
 msg_map.json
+skill/inboxmd/config.json
+skill/inboxmd/state/
+skill/inboxmd/models/
 
 # ---- 系统 ----
 .DS_Store
@@ -28,9 +32,9 @@ desktop.ini
 # ---- 本地笔记（不是代码）----
 项目卡片.md
 
-# ---- Python 编译产物（抖音取流侧车是 python）----
+# ---- Python 编译产物 ----
 __pycache__/
 *.pyc
 
-# ---- 本地测试与执行记录（不是代码）----
+# ---- 本地测试与执行记录 ----
 workflow/

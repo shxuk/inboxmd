@@ -13,12 +13,14 @@ services:
       INBOX_DIR: /data/00_收件箱
       DOUYIN_COOKIES: /app/douyin_cookies.txt
       BILIBILI_COOKIES: /app/bilibili_cookies.txt
+      STATE_DIR: /app/state
     volumes:
       - ${INBOX_HOST_DIR:-./data/00_收件箱}:/data/00_收件箱
       - ../app/config.json:/app/config.json:ro
-      # 抖音 cookie（可选）：没有就注释掉这一行和上面的 DOUYIN_COOKIES
+      - ./state:/app/state
+      # 抖音 cookie（使用「Get cookies.txt LOCALLY」导出）：不使用请注释此行与上面的 DOUYIN_COOKIES
       - ./douyin_cookies.txt:/app/douyin_cookies.txt:ro
-      # B站 cookie（可选）：不建这个文件也能转公开视频，注释掉即可
+      # B站 cookie（可选）：公开视频可不建此文件，不使用请注释掉
       - ./bilibili_cookies.txt:/app/bilibili_cookies.txt:ro
     ports:
       - "${HEALTH_PORT:-8080}:8080"
@@ -28,8 +30,8 @@ services:
       timeout: 5s
       retries: 3
 
-  # 可选：本地离线语音转写服务（SenseVoice + sherpa-onnx），仅作兜底或离线使用
-  # 启用前需自行准备模型目录，并将 app/config.json 改为 "asr_mode": "auto", "asr_local_url": "http://asr-service:9100"
+  # 可选：本地离线语音转写服务（SenseVoice + sherpa-onnx），完全免费、无需 ASR_API_KEY
+  # 启用前需自行准备模型目录，并将 app/config.json 改为 "asr_mode": "local" 或 "auto", "asr_local_url": "http://asr-service:9100"
   # asr-service:
   #   build: ./sensevoice-asr
   #   restart: unless-stopped

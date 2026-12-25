@@ -50,7 +50,7 @@ function render(template, data) {
     .replace(/\{\{(\w+)\}\}/g, (_, k) => (data[k] == null ? '' : String(data[k])));
 }
 
-function buildFrontmatter({ type, title, captured, source, channel, desc, media, duration, resolution, tags }) {
+function buildFrontmatter({ type, title, captured, source, channel, desc, media, audio, clips, duration, resolution, tags }) {
   const lines = ['---'];
   lines.push(`captured: ${captured}`);
   lines.push(`type: ${type}`);
@@ -58,6 +58,8 @@ function buildFrontmatter({ type, title, captured, source, channel, desc, media,
   if (channel) lines.push(`channel: ${yamlScalar(channel)}`);
   if (desc && desc !== title) lines.push(`desc: ${yamlScalar(desc)}`);
   if (media) lines.push(`media: ${yamlScalar(media)}`);
+  if (audio) lines.push(`audio: ${yamlScalar(audio)}`);
+  if (clips) lines.push(`clips: ${yamlScalar(clips)}`);
   if (duration) lines.push(`duration: ${yamlScalar(duration)}`);
   if (resolution) lines.push(`resolution: ${yamlScalar(resolution)}`);
   const list = (Array.isArray(tags) ? tags : []).map((t) => String(t).trim()).filter(Boolean);
@@ -76,6 +78,8 @@ function buildNote({
   visionBody = '',
   frames = [],
   media = '',
+  audio = '',
+  clips = '',
   mediaLabel = '',
   source = '',
   channel = '',
@@ -97,6 +101,8 @@ function buildNote({
       channel,
       desc,
       media,
+      audio,
+      clips,
       duration,
       resolution,
       tags,
@@ -109,6 +115,8 @@ function buildNote({
     duration,
     resolution,
     media,
+    audio,
+    clips,
     mediaLabel: mediaLabel || '原片',
     imageFile,
     flow: buildMermaid(flow),

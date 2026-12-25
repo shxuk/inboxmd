@@ -16,11 +16,10 @@ const log = require('../../shared/log');
 
 const DL_TIMEOUT = 300000;
 
-const PYTHON = process.env.PYTHON_BIN || 'python3';
+const PYTHON = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 const DOUYIN_FETCH = path.join(__dirname, '..', '..', 'platforms', 'douyin', 'fetch.py');
 const DOUYIN_FETCH_TIMEOUT = DL_TIMEOUT;
 const BILIBILI_FETCH = path.join(__dirname, '..', '..', 'platforms', 'bilibili', 'fetch.py');
-// B站只下音频，但长视频的下载+合并还是比抖音慢，给宽一点
 const BILIBILI_FETCH_TIMEOUT = Number(process.env.BILIBILI_FETCH_TIMEOUT_MS || 600000);
 const MEDIA_DIR = '🎞️媒体库';
 
@@ -54,7 +53,6 @@ function fail(reason, detail, cookieUsable) {
   return err;
 }
 
-// 空文件（比如只为占位的挂载点）当作没配 cookie，免得回执误报成"cookie 过期"
 function cookieFileUsable(p) {
   if (!p) return false;
   try {
@@ -65,9 +63,8 @@ function cookieFileUsable(p) {
   }
 }
 
-// 各平台取流侧车的共同点：python 脚本 + 最后一行 JSON。差异只在脚本、落盘名、cookie 和文案。
-async function sidecarFetch({ script, out, url, cookiePath, timeout, label, cookieHint, audioOnly }) {
-  const args = [script, '--url', url, '--out', out];
+async function sidecarFetch({ script, out, url, cookiePath, timeout, label, cookieHint, audioOnly, extraArgs = [] }) {
+  const args = [script, '--url', url, '--out', out, ...extraArgs];
 
   const cookieUsable = cookieFileUsable(cookiePath);
   if (cookieUsable) {
@@ -93,10 +90,35 @@ async function sidecarFetch({ script, out, url, cookiePath, timeout, label, cook
   if (!res.file || !fs.existsSync(res.file)) {
     throw fail('DL_FAIL', '侧车报告成功，但磁盘上没有媒体文件', cookieUsable);
   }
-  return { file: res.file, title: res.title, channel: res.author, desc: res.desc, audioOnly: Boolean(audioOnly) };
+  const actualAudioOnly = res.audio_only != null ? Boolean(res.audio_only) : Boolean(audioOnly);
+  return {
+    file: res.file,
+    audioFile: res.audio_file && fs.existsSync(res.audio_file) ? res.audio_file : '',
+    clips: Array.isArray(res.clips) ? res.clips : [],
+    metaFile: res.meta_file && fs.existsSync(res.meta_file) ? res.meta_file : '',
+    probe: res.probe && typeof res.probe === 'object' ? res.probe : null,
+    id: String(res.id || res.aweme_id || res.bvid || '').trim(),
+    title: res.title,
+    channel: res.author,
+    desc: res.desc,
+    audioOnly: actualAudioOnly,
+  };
 }
 
-async function douyinFetch({ url, work }) {
+function commonAiArgs(cfg = configModule.config, { keepVideo = true } = {}) {
+  const prep = keepVideo && cfg.ai_media_prep !== false;
+  const maxMb = Number(cfg.ai_max_file_mb) > 0 ? Number(cfg.ai_max_file_mb) : 90;
+  return [
+    prep ? '--ai-prep' : '--no-ai-prep',
+    keepVideo ? '--extract-audio' : '--no-extract-audio',
+    '--max-mb',
+    String(maxMb),
+  ];
+}
+
+async function douyinFetch({ url, work, keepVideo = true }) {
+  const cfg = configModule.config || {};
+  const gear = String(cfg.video_gear || 'ai').trim() || 'ai';
   return sidecarFetch({
     script: DOUYIN_FETCH,
     out: path.join(work, 'douyin.mp4'),
@@ -105,19 +127,28 @@ async function douyinFetch({ url, work }) {
     timeout: DOUYIN_FETCH_TIMEOUT,
     label: '抖音',
     cookieHint: '未配置可用的 DOUYIN_COOKIES，抖音取流大概率会被判成没有登录态',
+    extraArgs: ['--gear', gear, ...commonAiArgs(cfg, { keepVideo })],
   });
 }
 
-async function bilibiliFetch({ url, work }) {
+async function bilibiliFetch({ url, work, keepVideo = true }) {
+  const cfg = configModule.config || {};
+  const mode = !keepVideo
+    ? 'audio'
+    : String(cfg.bilibili_mode || 'video').trim().toLowerCase() === 'audio'
+      ? 'audio'
+      : 'video';
+  const gear = String(cfg.video_gear || 'ai').trim() || 'ai';
   return sidecarFetch({
     script: BILIBILI_FETCH,
-    out: path.join(work, 'bilibili.m4a'),
+    out: path.join(work, mode === 'audio' ? 'bilibili.m4a' : 'bilibili.mp4'),
     url,
     cookiePath: settings.bilibiliCookies,
     timeout: BILIBILI_FETCH_TIMEOUT,
     label: 'B站',
     cookieHint: '未配置 BILIBILI_COOKIES，B站按匿名取流（清晰度与会员内容会受限）',
-    audioOnly: true,
+    audioOnly: mode === 'audio',
+    extraArgs: ['--mode', mode, '--gear', gear, ...commonAiArgs(cfg, { keepVideo })],
   });
 }
 
@@ -177,19 +208,30 @@ async function handleVideo(args) {
   }
 }
 
-async function runVideo({ url, platform, onStage, onCode, work, fetcher }) {
+async function runVideo({ url, platform, onStage, onCode, work, fetcher, keepVideo, transcribe }) {
   const say = typeof onStage === 'function' ? onStage : () => {};
-  if (!(await asr.hasFfmpeg())) {
-    log.err('处理视频失败：容器里没有 ffmpeg');
+  const shouldKeepVideo = keepVideo != null ? Boolean(keepVideo) : configModule.config.keep_video !== false;
+  const shouldTranscribe = transcribe != null ? Boolean(transcribe) : configModule.config.asr_enabled !== false;
+
+  if (shouldTranscribe && !(await asr.hasFfmpeg())) {
+    log.err('处理视频失败：环境里没有 ffmpeg');
     return { ok: false, reason: 'NO_FFMPEG' };
   }
 
   let info = {};
+  let videoId = '';
   let mediaPath;
+  let hiqAudioPath = '';
+  let clips = [];
+  let metaFilePath = '';
   let audioOnly = false;
   try {
-    const got = await fetcherFor(platform, fetcher)({ url, work });
+    const got = await fetcherFor(platform, fetcher)({ url, work, keepVideo: shouldKeepVideo });
     mediaPath = got.file;
+    videoId = String(got.id || '').trim();
+    hiqAudioPath = got.audioFile || '';
+    clips = Array.isArray(got.clips) ? got.clips : [];
+    metaFilePath = got.metaFile || '';
     audioOnly = got.audioOnly;
     info = extractMeta({ title: got.title, channel: got.channel, description: got.desc });
     log.info(`取流完成：${path.basename(mediaPath)}`);
@@ -205,73 +247,124 @@ async function runVideo({ url, platform, onStage, onCode, work, fetcher }) {
 
   const mediaInfo = await probeMedia(mediaPath);
 
-  let wav;
-  say({ stage: 'extracting' });
-  try {
-    wav = await asr.toWav(mediaPath, work);
-  } catch (e) {
-    log.err('抽音频失败', e);
-    return { ok: false, reason: 'NO_AUDIO' };
-  }
+  let body = '';
+  let visionBody = '';
+  let frameFiles = [];
+  let meta = { title: '', summary: '', points: [], flow: [] };
+  let via = 'none';
 
-  say({ stage: 'transcribing', done: 0, total: 0 });
-  // B站只取了音频，没有画面可抽，硬跑只会换来几条注定失败的 ffmpeg 警告
-  const framesPromise =
-    configModule.config.frame_extract_enabled !== false && !audioOnly
-      ? media
-          .extractFrames(mediaPath, work, { count: configModule.config.frame_count || 4 })
-          .then((files) => {
-            log.info(`关键帧抽取：${files.length} 帧`);
-            return files;
-          })
-          .catch((e) => {
-            log.warn('关键帧抽取失败（不影响转写）', e);
-            return [];
-          })
-      : Promise.resolve([]);
+  if (shouldTranscribe) {
+    let wav;
+    say({ stage: 'extracting' });
+    try {
+      wav = await asr.toWav(mediaPath, work);
+    } catch (e) {
+      log.err('抽音频失败', e);
+      return { ok: false, reason: 'NO_AUDIO' };
+    }
 
-  const tr = await asr.transcribeAuto(wav, {
-    onProgress: (done, total) => say({ stage: 'transcribing', done, total }),
-  });
-  const frameFiles = await framesPromise;
-  if (!tr.ok) {
-    log.err(`转写失败：${tr.error}`);
-    return { ok: false, reason: 'ASR_FAIL', detail: tr.error };
-  }
+    say({ stage: 'transcribing', done: 0, total: 0 });
+    const framesPromise =
+      configModule.config.frame_extract_enabled !== false && !audioOnly && shouldKeepVideo
+        ? media
+            .extractFrames(mediaPath, work, { count: configModule.config.frame_count || 4 })
+            .then((files) => {
+              log.info(`关键帧抽取：${files.length} 帧`);
+              return files;
+            })
+            .catch((e) => {
+              log.warn('关键帧抽取失败（不影响转写）', e);
+              return [];
+            })
+        : Promise.resolve([]);
 
-  say({ stage: 'organizing' });
-  let visionLines = [];
-  if (configModule.config.vision_enhance === true && frameFiles.length) {
-    for (const f of frameFiles) {
-      try {
-        const t = await chatWithImage(VISION_PROMPT, f);
-        if (t && t.trim()) visionLines.push(t.trim());
-      } catch (e) {
-        log.warn(`画面识别失败（跳过该帧）：${String(e.message || e).slice(0, 120)}`);
+    const tr = await asr.transcribeAuto(wav, {
+      onProgress: (done, total) => say({ stage: 'transcribing', done, total }),
+    });
+    frameFiles = await framesPromise;
+    if (!tr.ok) {
+      log.err(`转写失败：${tr.error}`);
+      return { ok: false, reason: 'ASR_FAIL', detail: tr.error };
+    }
+    via = tr.via || 'cloud';
+
+    say({ stage: 'organizing' });
+    let visionLines = [];
+    if (configModule.config.vision_enhance === true && frameFiles.length) {
+      for (const f of frameFiles) {
+        try {
+          const t = await chatWithImage(VISION_PROMPT, f);
+          if (t && t.trim()) visionLines.push(t.trim());
+        } catch (e) {
+          log.warn(`画面识别失败（跳过该帧）：${String(e.message || e).slice(0, 120)}`);
+        }
       }
     }
+    visionBody = visionLines.join('\n\n');
+    body = await formatTranscript(tr.text);
+    const enrichText = visionBody ? `${tr.text}\n\n[画面信息]\n${visionBody}` : tr.text;
+    meta = await enrich(enrichText);
+  } else {
+    body = '（按收藏夹策略仅下载视频，未执行音频转写）';
+    meta = { title: '', summary: '仅下载视频（未转写）', points: [], flow: [] };
   }
-  const visionBody = visionLines.join('\n\n');
 
-  const body = await formatTranscript(tr.text);
-
-  const enrichText = visionBody ? `${tr.text}\n\n[画面信息]\n${visionBody}` : tr.text;
-  const meta = await enrich(enrichText);
   const title = meta.title || info.title || '未命名视频';
 
   let mediaRel = '';
+  let audioRel = '';
+  let clipsLabel = '';
   let frameRels = [];
-  if (configModule.config.keep_video !== false || frameFiles.length) {
+  if (shouldKeepVideo || frameFiles.length) {
     try {
       const mediaRoot = path.join(settings.inboxDir, MEDIA_DIR);
       fs.mkdirSync(mediaRoot, { recursive: true });
 
-      if (configModule.config.keep_video !== false) {
+      if (shouldKeepVideo) {
         const ext = path.extname(mediaPath) || '.mp4';
-        const vName = `${note.safeName(note.displayTitle(code, title), '未命名视频')}-副本${ext}`;
+        const baseLabel = note.safeName(note.displayTitle(code, title), '未命名视频');
+        const vName = `${baseLabel}-副本${ext}`;
         const vPath = store.uniquePath(mediaRoot, vName);
         fs.copyFileSync(mediaPath, vPath);
         mediaRel = `${MEDIA_DIR}/${path.basename(vPath)}`;
+
+        if (hiqAudioPath && hiqAudioPath !== mediaPath && fs.existsSync(hiqAudioPath)) {
+          const aExt = path.extname(hiqAudioPath) || '.m4a';
+          const aPath = path.join(mediaRoot, `${baseLabel}-原声${aExt}`);
+          fs.copyFileSync(hiqAudioPath, aPath);
+          audioRel = `${MEDIA_DIR}/${path.basename(aPath)}`;
+        }
+
+        const storedClips = [];
+        if (clips.length) {
+          const clipsDirName = `${path.basename(vPath, path.extname(vPath))}.clips`;
+          const clipsDestDir = path.join(mediaRoot, clipsDirName);
+          fs.mkdirSync(clipsDestDir, { recursive: true });
+          for (const clip of clips) {
+            if (clip && clip.file && fs.existsSync(clip.file)) {
+              const cName = path.basename(clip.file);
+              const cDest = path.join(clipsDestDir, cName);
+              fs.copyFileSync(clip.file, cDest);
+              storedClips.push({ ...clip, file: cDest, rel: `${MEDIA_DIR}/${clipsDirName}/${cName}` });
+            }
+          }
+          if (storedClips.length) {
+            clipsLabel = `${MEDIA_DIR}/${clipsDirName}（${storedClips.length} 段）`;
+          }
+        }
+
+        if (metaFilePath && fs.existsSync(metaFilePath)) {
+          try {
+            const metaObj = JSON.parse(fs.readFileSync(metaFilePath, 'utf8'));
+            metaObj.video_file = vPath;
+            if (audioRel) metaObj.audio_file = path.join(settings.inboxDir, audioRel);
+            if (storedClips.length) metaObj.clips = storedClips;
+            const mPath = `${vPath.slice(0, -ext.length)}.meta.json`;
+            fs.writeFileSync(mPath, JSON.stringify(metaObj, null, 2) + '\n', 'utf8');
+          } catch (e) {
+            log.warn(`写入 meta.json 失败（不影响笔记落盘）：${String(e.message || e).slice(0, 120)}`);
+          }
+        }
       }
 
       if (frameFiles.length) {
@@ -298,6 +391,8 @@ async function runVideo({ url, platform, onStage, onCode, work, fetcher }) {
     visionBody,
     frames: frameRels,
     media: mediaRel,
+    audio: audioRel,
+    clips: clipsLabel,
     source: url,
     channel: info.channel,
     desc: info.desc,
@@ -316,8 +411,11 @@ async function runVideo({ url, platform, onStage, onCode, work, fetcher }) {
   return {
     ok: true,
     file,
+    media: mediaRel,
     title: note.displayTitle(code, title),
     body,
+    videoId,
+    platformKey: (platform && platform.key) || 'douyin',
     brief: {
       title: note.displayTitle(code, title),
       summary: meta.summary,
@@ -328,7 +426,7 @@ async function runVideo({ url, platform, onStage, onCode, work, fetcher }) {
       channel: info.channel,
       duration: mediaInfo.duration,
     },
-    via: tr.via,
+    via,
   };
 }
 
