@@ -4,8 +4,8 @@ version: "1.0.0"
 display_name: "自动将抖音收藏夹转写文字"
 display_name_en: "Auto-Transcribe Douyin Favorites"
 description: "自动从抖音收藏夹或单个抖音、B站视频链接下载视频（可选）并转写为 Markdown 文字笔记。当用户提到安装或初始化 inboxmd、自动同步抖音收藏夹、下载抖音或B站视频、把视频转成文字时触发；不适用于视频剪辑、字幕烧录或纯文章总结。"
-description_zh: "把抖音收藏夹里的新视频自动下载并转成易读的文字笔记，支持按收藏夹选择只存视频、只转文字或两者都要。免费开箱即用，只需一个抖音 Cookie，每 30 分钟自动同步一次。"
-description_en: "Automatically saves new videos from your Douyin favorites and transcribes them into readable Markdown notes. Supports per-folder modes (video + text, video only, or text only) and 30-minute auto-sync, free out of the box with just a Douyin cookie."
+description_zh: "把抖音收藏夹里的新视频自动下载并转成易读的文字笔记，支持按收藏夹选择只存视频、只转文字或两者都要。免费开箱即用。"
+description_en: "Automatically saves new videos from your Douyin favorites and transcribes them into readable text notes. Choose video only, text only, or both per folder, free out of the box."
 author: "shxuk"
 ---
 
