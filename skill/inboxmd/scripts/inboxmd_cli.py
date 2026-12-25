@@ -18,10 +18,33 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+
+def default_home() -> Path:
+    env_home = os.environ.get("INBOXMD_HOME", "").strip()
+    if env_home:
+        return Path(env_home).expanduser().resolve()
+    return (Path.home() / ".inboxmd").resolve()
+
+
+def packages_dir() -> Path:
+    return default_home() / "packages"
+
+
+def _inject_persistent_packages() -> None:
+    pkg = packages_dir()
+    if pkg.is_dir():
+        pkg_str = str(pkg)
+        if pkg_str not in sys.path:
+            sys.path.insert(0, pkg_str)
+
+
+_inject_persistent_packages()
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -64,11 +87,66 @@ MEDIA_SUBDIR = "🎞️媒体库"
 NOTE_SUBDIR = "视频转写"
 
 
-def default_home() -> Path:
-    env_home = os.environ.get("INBOXMD_HOME", "").strip()
-    if env_home:
-        return Path(env_home).expanduser().resolve()
-    return (Path.home() / ".inboxmd").resolve()
+def default_output_dir() -> Path:
+    desktop = Path.home() / "Desktop"
+    if desktop.is_dir():
+        return (desktop / "InboxMD").resolve()
+    return (Path.home() / "InboxMD").resolve()
+
+
+def find_yutto() -> str:
+    found = shutil.which("yutto")
+    if found:
+        return found
+    pkg = packages_dir()
+    for cand in (
+        pkg / "bin" / "yutto",
+        pkg / "Scripts" / "yutto.exe",
+        pkg / "Scripts" / "yutto",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def _pip_install_persistent(packages: list[str]) -> dict:
+    pkg_dir = packages_dir()
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--no-input",
+        "--target",
+        str(pkg_dir),
+        *packages,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    _inject_persistent_packages()
+    if proc.returncode != 0:
+        tail = " / ".join((proc.stderr or proc.stdout or "").splitlines()[-5:])
+        return {"ok": False, "packages": packages, "target": str(pkg_dir), "detail": tail}
+    return {"ok": True, "packages": packages, "target": str(pkg_dir)}
+
+
+def _ffmpeg_source() -> tuple[str, str]:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    if env_bin and (Path(env_bin).is_file() or shutil.which(env_bin)):
+        return env_bin, "env"
+    sys_ff = shutil.which("ffmpeg")
+    if sys_ff:
+        return sys_ff, "system"
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).is_file():
+            return exe, "imageio-ffmpeg"
+    except Exception:
+        pass
+    return "", "none"
 
 
 def config_path_from(arg: str | None) -> Path:
@@ -416,6 +494,12 @@ def _default_fetch(*, url: str, platform: str, work: Path, keep_video: bool, cfg
         cookie_path = str(cfg.get("bilibili_cookies") or "").strip() or None
         auth = bilibili_core.load_auth(cookie_path)
         meta = bilibili_core.fetch_meta(url, auth)
+        ff_bin, _ = _ffmpeg_source()
+        if ff_bin:
+            os.environ["FFMPEG_BIN"] = ff_bin
+        yt_bin = find_yutto()
+        if yt_bin:
+            os.environ["YUTTO_BIN"] = yt_bin
         dl_mode = "video" if keep_video else "audio"
         out_path = work / ("bilibili.mp4" if dl_mode == "video" else "bilibili.m4a")
         raw_file = bilibili_core.download(url, out_path, auth, mode=dl_mode, gear=gear)
@@ -700,9 +784,9 @@ def run_sync(
 def _cmd_doctor(args: argparse.Namespace) -> int:
     cfg_path = config_path_from(args.config)
     cfg = load_config(cfg_path)
-    ffmpeg = asr_engine.resolve_ffmpeg()
+    ffmpeg, ffmpeg_source = _ffmpeg_source()
     ffprobe = shutil.which("ffprobe") or ""
-    yutto = shutil.which("yutto") or ""
+    yutto = find_yutto()
     try:
         import sherpa_onnx  # noqa: F401
 
@@ -719,8 +803,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "ok": True,
         "config_path": str(cfg_path),
         "config_exists": cfg_path.is_file(),
+        "default_output_dir": str(default_output_dir()),
+        "packages_dir": str(packages_dir()),
+        "packages_dir_exists": packages_dir().is_dir(),
         "python": sys.version.split()[0],
         "ffmpeg": ffmpeg or None,
+        "ffmpeg_source": ffmpeg_source,
         "ffprobe": ffprobe or None,
         "yutto": yutto or None,
         "sherpa_onnx_installed": has_sherpa,
@@ -732,6 +820,90 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bootstrap(args: argparse.Namespace) -> int:
+    """将运行依赖安装到持久化目录 ~/.inboxmd/packages，避免 Agent 会话重建丢失。"""
+    cfg_path = config_path_from(args.config)
+    cfg = load_config(cfg_path)
+    want_ffmpeg = bool(args.ffmpeg or args.all)
+    want_yutto = bool(args.yutto or args.all)
+    want_local = bool(args.local_asr or args.all)
+    if not (want_ffmpeg or want_yutto or want_local):
+        want_ffmpeg = True
+
+    actions: dict = {}
+    all_ok = True
+
+    if want_ffmpeg:
+        ff_bin, ff_src = _ffmpeg_source()
+        if ff_bin:
+            actions["ffmpeg"] = {"ok": True, "already_ready": True, "path": ff_bin, "source": ff_src}
+        else:
+            res = _pip_install_persistent(["imageio-ffmpeg"])
+            if res["ok"]:
+                new_bin, new_src = _ffmpeg_source()
+                res["path"] = new_bin or None
+                res["source"] = new_src
+                res["ok"] = bool(new_bin)
+            actions["ffmpeg"] = res
+            all_ok = all_ok and bool(res["ok"])
+
+    if want_yutto:
+        yt_bin = find_yutto()
+        if yt_bin:
+            actions["yutto"] = {"ok": True, "already_ready": True, "path": yt_bin}
+        else:
+            res = _pip_install_persistent(["yutto"])
+            if res["ok"]:
+                res["path"] = find_yutto() or None
+            actions["yutto"] = res
+            all_ok = all_ok and bool(res["ok"])
+
+    if want_local:
+        try:
+            import sherpa_onnx  # noqa: F401
+
+            sherpa_res = {"ok": True, "already_ready": True}
+        except ImportError:
+            sherpa_res = _pip_install_persistent(["sherpa-onnx"])
+        actions["sherpa_onnx"] = sherpa_res
+        all_ok = all_ok and bool(sherpa_res["ok"])
+        if sherpa_res["ok"]:
+            target = Path((cfg.get("asr") or {}).get("model_dir") or default_model_dir(cfg_path)).expanduser()
+            try:
+                model_res = asr_engine.download_local_sensevoice(target)
+                actions["sensevoice_model"] = model_res
+                all_ok = all_ok and bool(model_res.get("ok"))
+            except Exception as exc:
+                actions["sensevoice_model"] = {"ok": False, "detail": str(exc)}
+                all_ok = False
+
+    print(
+        json.dumps(
+            {
+                "ok": all_ok,
+                "packages_dir": str(packages_dir()),
+                "actions": actions,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0 if all_ok else 1
+
+
+def _maybe_copy_cookie(src_arg: str, dest_name: str, should_copy: bool, home_dir: Path) -> str:
+    if not src_arg:
+        return ""
+    src = Path(src_arg).expanduser().resolve()
+    if not should_copy or not src.is_file():
+        return str(src)
+    home_dir.mkdir(parents=True, exist_ok=True)
+    dest = (home_dir / dest_name).resolve()
+    if src != dest:
+        shutil.copy2(src, dest)
+    return str(dest)
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     cfg_path = config_path_from(args.config)
     cfg = load_config(cfg_path)
@@ -739,12 +911,16 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if args.output_dir:
         cfg["output_dir"] = str(Path(args.output_dir).expanduser().resolve())
     elif not cfg.get("output_dir"):
-        cfg["output_dir"] = str((default_home() / "inbox").resolve())
+        cfg["output_dir"] = str(default_output_dir())
 
     if args.douyin_cookies is not None:
-        cfg["douyin_cookies"] = str(Path(args.douyin_cookies).expanduser().resolve()) if args.douyin_cookies else ""
+        cfg["douyin_cookies"] = _maybe_copy_cookie(
+            args.douyin_cookies, "douyin_cookies.txt", bool(args.copy_cookies), cfg_path.parent
+        )
     if args.bilibili_cookies is not None:
-        cfg["bilibili_cookies"] = str(Path(args.bilibili_cookies).expanduser().resolve()) if args.bilibili_cookies else ""
+        cfg["bilibili_cookies"] = _maybe_copy_cookie(
+            args.bilibili_cookies, "bilibili_cookies.txt", bool(args.copy_cookies), cfg_path.parent
+        )
 
     if args.poll_minutes is not None:
         cfg["poll_minutes"] = max(1, int(args.poll_minutes))
@@ -761,14 +937,17 @@ def _cmd_init(args: argparse.Namespace) -> int:
         asr_cfg["provider"] = args.asr_provider
     else:
         asr_cfg.setdefault("provider", "dashscope")
-    if args.asr_model:
-        asr_cfg["model"] = args.asr_model
-    elif asr_cfg["provider"] == "dashscope" and not asr_cfg.get("model"):
-        asr_cfg["model"] = asr_engine.DASHSCOPE_DEFAULT_MODEL
-    if args.asr_base_url:
-        asr_cfg["base_url"] = args.asr_base_url
-    elif asr_cfg["provider"] == "dashscope" and not asr_cfg.get("base_url"):
-        asr_cfg["base_url"] = asr_engine.DASHSCOPE_DEFAULT_BASE
+    if asr_cfg["provider"] == "dashscope":
+        asr_cfg["model"] = asr_engine.normalize_dashscope_model(args.asr_model or asr_cfg.get("model"))
+        if args.asr_base_url:
+            asr_cfg["base_url"] = args.asr_base_url
+        elif not asr_cfg.get("base_url"):
+            asr_cfg["base_url"] = asr_engine.DASHSCOPE_DEFAULT_BASE
+    else:
+        if args.asr_model:
+            asr_cfg["model"] = args.asr_model
+        if args.asr_base_url:
+            asr_cfg["base_url"] = args.asr_base_url
     if args.asr_api_key is not None:
         asr_cfg["api_key"] = args.asr_api_key
     if args.local_model_dir:
@@ -930,10 +1109,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="环境与配置自检")
     p_doc.set_defaults(func=_cmd_doctor)
 
+    p_boot = sub.add_parser("bootstrap", help="将运行依赖持久化安装到 ~/.inboxmd/packages（环境重建不丢）")
+    p_boot.add_argument("--ffmpeg", action="store_true", help="安装持久化 imageio-ffmpeg（默认）")
+    p_boot.add_argument("--yutto", action="store_true", help="安装 B 站下载器 yutto（按需）")
+    p_boot.add_argument("--local-asr", action="store_true", help="安装 sherpa-onnx 并下载免费 SenseVoice 模型")
+    p_boot.add_argument("--all", action="store_true", help="安装全部依赖")
+    p_boot.set_defaults(func=_cmd_bootstrap)
+
     p_init = sub.add_parser("init", help="初始化或更新 InboxMD Skill 配置")
-    p_init.add_argument("--output-dir", default="", help="视频与 Markdown 保存目录")
+    p_init.add_argument("--output-dir", default="", help="视频与 Markdown 保存目录（默认桌面/InboxMD）")
     p_init.add_argument("--douyin-cookies", default=None, help="抖音 Netscape Cookie 文件路径")
     p_init.add_argument("--bilibili-cookies", default=None, help="B站 Netscape Cookie 文件路径（可选）")
+    p_init.add_argument("--copy-cookies", action="store_true", help="将 Cookie 文件安全复制一份到 ~/.inboxmd/ 下托管")
     p_init.add_argument("--folder", action="append", help="监听的收藏夹，格式 '名称' 或 '名称:both|video_only|transcript_only'，可多次传入")
     p_init.add_argument("--poll-minutes", type=int, default=None, help="默认轮询间隔（分钟，默认 30）")
     p_init.add_argument("--asr-provider", choices=("dashscope", "local", "openai"), default=None)

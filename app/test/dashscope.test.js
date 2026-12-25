@@ -7,10 +7,11 @@ const path = require('node:path');
 const {
   isDashScopeConfig,
   normalizeBase,
+  normalizeModel,
   transcribeDashScope,
 } = require('../src/shared/dashscope_asr');
 
-test('dashscope_asr：正确识别 provider 与规范化 base_url', () => {
+test('dashscope_asr：正确识别 provider、规范化 base_url 与拦截模型名拼写漂移', () => {
   assert.strictEqual(
     isDashScopeConfig({ baseUrl: 'https://dashscope.aliyuncs.com', model: 'qwen-audio-3.1-asr-flash-filetrans' }),
     true
@@ -18,6 +19,8 @@ test('dashscope_asr：正确识别 provider 与规范化 base_url', () => {
   assert.strictEqual(isDashScopeConfig({ provider: 'dashscope', baseUrl: 'http://proxy', model: 'm' }), true);
   assert.strictEqual(isDashScopeConfig({ provider: 'openai', baseUrl: 'https://dashscope.aliyuncs.com', model: 'qwen-audio-3.1-asr-flash-filetrans' }), false);
   assert.strictEqual(normalizeBase('https://dashscope.aliyuncs.com/compatible-mode/v1/'), 'https://dashscope.aliyuncs.com');
+  assert.strictEqual(normalizeModel('qwen-audio-3.1-asr-flash-transcription'), 'qwen-audio-3.1-asr-flash-filetrans');
+  assert.strictEqual(normalizeModel(''), 'qwen-audio-3.1-asr-flash-filetrans');
 });
 
 test('dashscope_asr：异步提交、轮询并拼接转写结果', async () => {

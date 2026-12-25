@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.parse
@@ -17,6 +18,32 @@ from pathlib import Path
 
 YUTTO = os.environ.get("YUTTO_BIN", "yutto")
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
+
+
+def _resolve_ffmpeg() -> str:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    if env_bin and (Path(env_bin).is_file() or shutil.which(env_bin)):
+        return env_bin
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).is_file():
+            return exe
+    except Exception:
+        pass
+    return FFMPEG
+
+
+def _resolve_yutto() -> str:
+    env_bin = os.environ.get("YUTTO_BIN", "").strip()
+    if env_bin and (Path(env_bin).is_file() or shutil.which(env_bin)):
+        return env_bin
+    found = shutil.which("yutto")
+    return found or YUTTO
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -188,7 +215,7 @@ def _build_cmd(
     audio_quality: str,
     use_vcodec_pref: bool,
 ) -> list[str]:
-    cmd = [YUTTO, url, "-w"]
+    cmd = [_resolve_yutto(), url, "-w"]
     if mode == "audio":
         cmd += [
             "--audio-only",
@@ -224,7 +251,7 @@ def _build_cmd(
         "-tp",
         subpath,
         "--ffmpeg-path",
-        FFMPEG,
+        _resolve_ffmpeg(),
     ]
     if auth:
         cmd += ["--auth", auth]

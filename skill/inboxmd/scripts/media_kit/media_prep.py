@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone, timedelta
@@ -19,6 +20,32 @@ from pathlib import Path
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
 TZ = timezone(timedelta(hours=8))
+
+
+def _resolve_ffmpeg() -> str:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    if env_bin and (Path(env_bin).is_file() or shutil.which(env_bin)):
+        return env_bin
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).is_file():
+            return exe
+    except Exception:
+        pass
+    return FFMPEG
+
+
+def _resolve_ffprobe() -> str:
+    env_bin = os.environ.get("FFPROBE_BIN", "").strip()
+    if env_bin and (Path(env_bin).is_file() or shutil.which(env_bin)):
+        return env_bin
+    found = shutil.which("ffprobe")
+    return found or ""
 
 DEFAULT_MAX_MB = 90.0
 DEFAULT_TARGET_CLIP_MB = 55.0
@@ -52,13 +79,96 @@ def _fmt_duration(sec: float) -> str:
     return f"{total // 60}:{total % 60:02d}" if total > 0 else ""
 
 
+def _probe_via_ffmpeg(p: Path) -> dict:
+    """无 ffprobe 时（如仅安装了 imageio-ffmpeg）用 ffmpeg -i 解析基础音视频信息。"""
+    ffmpeg_bin = _resolve_ffmpeg()
+    try:
+        proc = subprocess.run([ffmpeg_bin, "-hide_banner", "-i", str(p)], capture_output=True, text=True, timeout=45)
+        text = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    except Exception:
+        return {}
+    if not text.strip():
+        return {}
+
+    duration_sec = 0.0
+    m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if m_dur:
+        duration_sec = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+
+    has_video = False
+    video_codec = ""
+    width = 0
+    height = 0
+    fps = 0.0
+    m_v = re.search(r"Stream\s+#\d+:\d+.*?Video:\s*([A-Za-z0-9_]+)(.*)", text)
+    if m_v:
+        has_video = True
+        video_codec = m_v.group(1).lower()
+        tail = m_v.group(2)
+        m_res = re.search(r"\b(\d{2,5})x(\d{2,5})\b", tail)
+        if m_res:
+            width, height = int(m_res.group(1)), int(m_res.group(2))
+        m_fps = re.search(r"(\d+(?:\.\d+)?)\s*fps", tail)
+        if m_fps:
+            fps = round(float(m_fps.group(1)), 2)
+
+    has_audio = False
+    audio_codec = ""
+    sample_rate = 0
+    channels = 0
+    audio_bitrate = 0
+    m_a = re.search(r"Stream\s+#\d+:\d+.*?Audio:\s*([A-Za-z0-9_]+)(.*)", text)
+    if m_a:
+        has_audio = True
+        audio_codec = m_a.group(1).lower()
+        tail = m_a.group(2)
+        m_sr = re.search(r"(\d+)\s*Hz", tail)
+        if m_sr:
+            sample_rate = int(m_sr.group(1))
+        if re.search(r"\bmono\b", tail):
+            channels = 1
+        elif re.search(r"\bstereo\b", tail):
+            channels = 2
+        else:
+            m_ch = re.search(r"(\d+(?:\.\d+)?)\s*channels", tail)
+            if m_ch:
+                channels = int(float(m_ch.group(1)))
+        m_br = re.search(r"(\d+)\s*kb/s", tail)
+        if m_br:
+            audio_bitrate = int(m_br.group(1)) * 1000
+
+    size_bytes = p.stat().st_size
+    short_side = min(width, height) if width > 0 and height > 0 else max(width, height)
+    return {
+        "duration_sec": round(duration_sec, 2),
+        "duration_label": _fmt_duration(duration_sec),
+        "size_bytes": size_bytes,
+        "size_mb": round(size_bytes / (1024 * 1024), 2),
+        "has_video": has_video,
+        "has_audio": has_audio,
+        "video_codec": video_codec,
+        "width": width,
+        "height": height,
+        "short_side": short_side,
+        "resolution": f"{width}x{height}" if width > 0 and height > 0 else "",
+        "fps": fps,
+        "audio_codec": audio_codec,
+        "audio_sample_rate": sample_rate,
+        "audio_channels": channels,
+        "audio_bitrate": audio_bitrate,
+    }
+
+
 def probe_media(media_path: str | Path) -> dict:
-    """用 ffprobe 读取完整音视频技术参数。"""
+    """用 ffprobe 读取完整音视频技术参数；无 ffprobe 时自动退回 ffmpeg -i 解析。"""
     p = Path(media_path)
     if not p.is_file():
         return {}
+    ffprobe_bin = _resolve_ffprobe()
+    if not ffprobe_bin:
+        return _probe_via_ffmpeg(p)
     cmd = [
-        FFPROBE,
+        ffprobe_bin,
         "-v",
         "quiet",
         "-print_format",
@@ -70,13 +180,13 @@ def probe_media(media_path: str | Path) -> dict:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
     except Exception:
-        return {}
+        return _probe_via_ffmpeg(p)
     if proc.returncode != 0 or not proc.stdout:
-        return {}
+        return _probe_via_ffmpeg(p)
     try:
         raw = json.loads(proc.stdout)
     except ValueError:
-        return {}
+        return _probe_via_ffmpeg(p)
 
     streams = raw.get("streams") or []
     fmt = raw.get("format") or {}
@@ -157,7 +267,7 @@ def transcode_to_ai_mp4(
     tmp_p = dst_p.with_name(f".{dst_p.stem}.ai-tmp.mp4")
     tmp_p.unlink(missing_ok=True)
 
-    cmd = [FFMPEG, "-y", "-i", str(src_p)]
+    cmd = [_resolve_ffmpeg(), "-y", "-i", str(src_p)]
 
     if probe.get("has_video"):
         w = int(probe.get("width") or 0)
@@ -224,7 +334,7 @@ def extract_hiq_audio(
         and int(probe.get("audio_sample_rate") or 0) >= 44100
         and int(probe.get("audio_channels") or 0) >= 2
     )
-    cmd = [FFMPEG, "-y", "-i", str(src_p), "-vn"]
+    cmd = [_resolve_ffmpeg(), "-y", "-i", str(src_p), "-vn"]
     if can_copy:
         cmd += ["-c:a", "copy"]
     else:
@@ -244,7 +354,7 @@ def extract_hiq_audio(
 def _segment_video(video_path: Path, out_dir: Path, seg_sec: int, pattern: str = "part-%03d.mp4") -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
-        FFMPEG,
+        _resolve_ffmpeg(),
         "-y",
         "-i",
         str(video_path),

@@ -8,6 +8,17 @@ const log = require('./log');
 const FFMPEG = process.env.FFMPEG_BIN || 'ffmpeg';
 const DEFAULT_BASE = 'https://dashscope.aliyuncs.com';
 const DEFAULT_MODEL = 'qwen-audio-3.1-asr-flash-filetrans';
+const MODEL_ALIASES = {
+  'qwen-audio-3.1-asr-flash-transcription': DEFAULT_MODEL,
+  'qwen-audio-3.1-asr-flash-transcribe': DEFAULT_MODEL,
+  'qwen-audio-3.1-asr-flash': DEFAULT_MODEL,
+};
+
+function normalizeModel(model) {
+  const raw = String(model || '').trim();
+  if (!raw) return DEFAULT_MODEL;
+  return MODEL_ALIASES[raw.toLowerCase()] || raw;
+}
 // 20MB 是 DashScope 对解码后 data URI 的硬上限，留 25% 余量
 const MAX_SEG_BYTES = Math.max(1024 * 1024, Number(process.env.DASHSCOPE_MAX_SEG_BYTES || 15 * 1024 * 1024));
 const SEG_SECONDS = Math.max(60, Number(process.env.DASHSCOPE_SEG_SECONDS || 2100));
@@ -180,7 +191,7 @@ async function transcribeDashScope(audioPath, opts = {}) {
   const apiKey = String(opts.apiKey || '').trim();
   if (!apiKey) throw new Error('未配置 DashScope ASR_API_KEY');
   const baseUrl = normalizeBase(opts.baseUrl || DEFAULT_BASE);
-  const model = String(opts.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const model = normalizeModel(opts.model);
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
 
   const work = tmp.mkTmpDir('dashscope-asr');
@@ -221,6 +232,7 @@ async function transcribeDashScope(audioPath, opts = {}) {
 module.exports = {
   DEFAULT_BASE,
   DEFAULT_MODEL,
+  normalizeModel,
   isDashScopeConfig,
   normalizeBase,
   splitForDashScope,

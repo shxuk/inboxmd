@@ -28,8 +28,20 @@ from pathlib import Path
 
 DASHSCOPE_DEFAULT_BASE = "https://dashscope.aliyuncs.com"
 DASHSCOPE_DEFAULT_MODEL = "qwen-audio-3.1-asr-flash-filetrans"
+DASHSCOPE_MODEL_ALIASES = {
+    "qwen-audio-3.1-asr-flash-transcription": DASHSCOPE_DEFAULT_MODEL,
+    "qwen-audio-3.1-asr-flash-transcribe": DASHSCOPE_DEFAULT_MODEL,
+    "qwen-audio-3.1-asr-flash": DASHSCOPE_DEFAULT_MODEL,
+}
 DASHSCOPE_MAX_SEG_BYTES = 15 * 1024 * 1024  # DashScope data URI 解码上限 20MB，留足余量
 DASHSCOPE_SEG_SECONDS = 2100
+
+
+def normalize_dashscope_model(model: str | None) -> str:
+    raw = str(model or "").strip()
+    if not raw:
+        return DASHSCOPE_DEFAULT_MODEL
+    return DASHSCOPE_MODEL_ALIASES.get(raw.lower(), raw)
 
 SENSEVOICE_MODEL_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 SENSEVOICE_URLS = (
@@ -157,7 +169,7 @@ def transcribe_dashscope(
         raise AsrError("未找到 ffmpeg，无法抽取音频进行转写")
 
     base = _normalize_dashscope_base(base_url)
-    use_model = str(model or DASHSCOPE_DEFAULT_MODEL).strip() or DASHSCOPE_DEFAULT_MODEL
+    use_model = normalize_dashscope_model(model)
 
     with tempfile.TemporaryDirectory(prefix="inboxmd-ds-") as tmpdir:
         segments = _split_aac_for_dashscope(media_path, Path(tmpdir), ffmpeg)
@@ -208,7 +220,7 @@ def transcribe_dashscope(
                             if not t_url:
                                 raise AsrError("DashScope 任务成功但缺少 transcription_url")
                             doc = _http_json(t_url, timeout=120)
-                            seg_text = "".join(str(t.get("text") or "") for t in (doc.get("transcripts") or "")).strip()
+                            seg_text = "".join(str(t.get("text") or "") for t in (doc.get("transcripts") or [])).strip()
                             break
                         if st == "FAILED":
                             raise AsrError(f"DashScope 转写任务失败：{json.dumps(out, ensure_ascii=False)[:300]}")
@@ -457,7 +469,7 @@ def transcribe(media_path: str | Path, asr_cfg: dict, *, default_model_dir: str 
     provider = str(asr_cfg.get("provider") or "dashscope").strip().lower()
     if provider == "dashscope":
         api_key = str(asr_cfg.get("api_key") or os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("ASR_API_KEY") or "").strip()
-        model = str(asr_cfg.get("model") or DASHSCOPE_DEFAULT_MODEL).strip()
+        model = normalize_dashscope_model(asr_cfg.get("model"))
         base_url = str(asr_cfg.get("base_url") or DASHSCOPE_DEFAULT_BASE).strip()
         text = transcribe_dashscope(media_path, api_key=api_key, model=model, base_url=base_url)
         return {"text": text, "via": f"dashscope:{model}"}

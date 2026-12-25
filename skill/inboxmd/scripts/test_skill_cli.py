@@ -165,6 +165,62 @@ class SkillCliTests(unittest.TestCase):
         res2 = llm_polish.polish_transcript("第一句。第二句。", {"enabled": True, "api_key": ""})
         self.assertFalse(res2["used_llm"])
 
+    def test_model_typo_guard_and_copy_cookies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            src_cookie = root / "upload_temp.txt"
+            src_cookie.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+            rc = inboxmd_cli.main(
+                [
+                    "--config",
+                    str(cfg_path),
+                    "init",
+                    "--douyin-cookies",
+                    str(src_cookie),
+                    "--copy-cookies",
+                    "--asr-provider",
+                    "dashscope",
+                    "--asr-model",
+                    "qwen-audio-3.1-asr-flash-transcription",
+                    "--asr-api-key",
+                    "sk-test",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg["asr"]["model"], "qwen-audio-3.1-asr-flash-filetrans")
+            copied = Path(cfg["douyin_cookies"])
+            self.assertEqual(copied, (root / "douyin_cookies.txt").resolve())
+            self.assertTrue(copied.is_file())
+            self.assertNotEqual(copied, src_cookie.resolve())
+
+    def test_media_prep_ffmpeg_probe_fallback(self):
+        from unittest import mock
+
+        media_prep = inboxmd_cli.media_prep
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "fake.mp4"
+            sample.write_bytes(b"0" * 1024)
+            fake_stderr = (
+                "  Duration: 00:01:23.45, start: 0.000000, bitrate: 500 kb/s\n"
+                "  Stream #0:0: Video: h264 (High), yuv420p, 720x1280, 30 fps\n"
+                "  Stream #0:1: Audio: aac (LC), 44100 Hz, stereo, fltp, 128 kb/s\n"
+            )
+            fake_proc = mock.Mock(returncode=1, stdout="", stderr=fake_stderr)
+            with mock.patch.object(media_prep, "_resolve_ffprobe", return_value=""), \
+                 mock.patch.object(media_prep.subprocess, "run", return_value=fake_proc):
+                info = media_prep.probe_media(sample)
+            self.assertEqual(info["duration_label"], "1:23")
+            self.assertEqual(info["resolution"], "720x1280")
+            self.assertEqual(info["video_codec"], "h264")
+            self.assertEqual(info["fps"], 30.0)
+            self.assertEqual(info["audio_codec"], "aac")
+            self.assertEqual(info["audio_sample_rate"], 44100)
+            self.assertEqual(info["audio_channels"], 2)
+            self.assertEqual(info["audio_bitrate"], 128000)
+
 
 if __name__ == "__main__":
     unittest.main()
